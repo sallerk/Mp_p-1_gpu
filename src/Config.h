@@ -15,7 +15,7 @@
 // change that alters what a result MEANS, so a submitted result can be traced
 // to the code that produced it.
 inline constexpr const char* PROGRAM_NAME = "Mp_p-1_gpu";
-inline constexpr const char* PROGRAM_VERSION = "1.9.10";
+inline constexpr const char* PROGRAM_VERSION = "1.9.11";
 
 // What to do with the console window when the program exits.
 //   AUTO   hold only when launched by double-click, i.e. when closing would
@@ -129,6 +129,12 @@ struct Config {
   //   stage 2  a smaller completed B2's accumulator seeds this run, which then
   //            walks only (oldB2, newB2].
   bool extend = true;
+
+  // Off: once an entry's line has left worktodo.txt, its save files are
+  // deleted (see deleteSaveFiles in Save.h) -- unless the same exponent is
+  // still queued on another line, so a queued larger B1 can still extend.
+  // On: they stay, for raising b1 on that exponent later via `extend`.
+  bool keepSaveFiles = false;       // keep_save_files = 0 | 1
 
   // Instead of exiting when worktodo.txt is empty, wait and re-check it --
   // for running unattended alongside AutoPrimeNet (github.com/tdulcet/

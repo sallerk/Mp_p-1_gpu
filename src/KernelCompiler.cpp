@@ -109,13 +109,13 @@ KernelHolder KernelCompiler::loadAux(const string& fileName, const string& kerne
 
   if (!program) {
     log("Can't compile %s\n", fileName.c_str());
-    throw "Can't compile " + fileName;
+    throw KernelCompileError("Can't compile " + fileName);
   }
 
   KernelHolder ret{loadKernel(program.get(), kernelName.c_str())};
   if (!ret) {
     log("Can't find %s in %s\n", kernelName.c_str(), fileName.c_str());
-    throw "Can't find "s + kernelName + " in " + fileName;
+    throw KernelCompileError("Can't find "s + kernelName + " in " + fileName);
   }
 
   if (!fromCache) {

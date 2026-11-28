@@ -5,7 +5,9 @@
 #include "Config.h"
 #include "Bounds.h"
 #include "FileLock.h"
+#include "Save.h"
 #include "Stage2Plan.h"
+#include "log.h"
 #include "timeutil.h"
 
 #include <algorithm>
@@ -606,7 +608,8 @@ ResolvedBounds resolveBounds(const WorktodoEntry& entry, u64 configuredB1, u64 c
 
 namespace {
 
-bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err) {
+bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err,
+                   vector<WorktodoEntry>* left) {
   FILE* fi = fopen(path.c_str(), "r");
   if (!fi) { err = "worktodo.txt disappeared"; return false; }
 
@@ -614,12 +617,14 @@ bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err) 
   FILE* fo = fopen(tmp.c_str(), "w");
   if (!fo) { fclose(fi); err = "cannot open " + tmp; return false; }
 
+  vector<WorktodoEntry> kept;
   string raw;
   u32 lineNo = 0;
   bool removed = false;
   bool ok = true;
   while (readRawLine(fi, raw)) {
     ++lineNo;
+    const string t = trim(stripEol(raw));
     if (lineNo == entry.lineNo) {
       // Confirm this is still the entry we loaded before dropping it -- the
       // file may have been hand-edited, or reissued by AutoPrimeNet under a
@@ -627,7 +632,6 @@ bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err) 
       // through unchanged instead of removing it.
       WorktodoEntry reread;
       string perr;
-      const string t = trim(stripEol(raw));
       const bool sameEntry = !t.empty() && t[0] != '#'
           && parseWorktodoLine(t, lineNo, reread, perr)
           && reread.exponent == entry.exponent
@@ -635,6 +639,14 @@ bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err) 
       if (sameEntry) {
         removed = true;
         continue;
+      }
+    }
+    if (left && !t.empty() && t[0] != '#') {
+      WorktodoEntry e;
+      string perr;
+      if (parseWorktodoLine(t, lineNo - (removed ? 1 : 0), e, perr)) {
+        e.line = t;
+        kept.push_back(e);
       }
     }
     if (fwrite(raw.data(), 1, raw.size(), fo) != raw.size()) { ok = false; }
@@ -662,20 +674,181 @@ bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err) 
     Timer::usleep(50'000);
   }
   if (ec) { remove(tmp.c_str()); err = "rename failed: " + ec.message(); return false; }
+  if (left) { *left = std::move(kept); }
   return true;
 }
 
 } // namespace
 
 bool consumeWorktodoEntry(const string& path, const WorktodoEntry& entry, string& err,
-                          bool* interrupted, const FileLock* alreadyHeld) {
+                          bool* interrupted, const FileLock* alreadyHeld,
+                          vector<WorktodoEntry>* left) {
   if (interrupted) { *interrupted = false; }
   if (alreadyHeld && alreadyHeld->held() && alreadyHeld->lockPath() == path + ".lck") {
-    return consumeLocked(path, entry, err);
+    return consumeLocked(path, entry, err, left);
   }
   FileLock lock(path);
   if (!lockOrExplain(lock, err, interrupted)) { return false; }
-  return consumeLocked(path, entry, err);
+  return consumeLocked(path, entry, err, left);
+}
+
+// ---- runs already reported for an unfinished entry (see Worktodo.h) --------
+
+namespace {
+
+bool sameAid(const string& a, const string& b) {
+  if (a.size() != b.size()) { return false; }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (toupper((unsigned char) a[i]) != toupper((unsigned char) b[i])) { return false; }
+  }
+  return true;
+}
+
+string runKey(const string& run, u64 b1, u64 b2) {
+  return run + ' ' + to_string(b1) + ' ' + to_string(b2);
+}
+
+struct ReportedLine {
+  u32 exponent = 0;
+  string aid;               // "" == none
+  string run;
+  u64 b1 = 0, b2 = 0;
+  bool factor = false;
+};
+
+// False for a comment, a blank line, or a damaged one -- a crash in the middle
+// of an append leaves at most one, and it is simply not a record.
+bool parseReported(const string& raw, ReportedLine& out) {
+  const string t = trim(stripEol(raw));
+  if (t.empty() || t[0] == '#') { return false; }
+  char aid[64], run[32], outcome[8], extra[8];
+  unsigned long long b1 = 0, b2 = 0;
+  u32 exponent = 0;
+  if (sscanf(t.c_str(), "%u %63s %31s %llu %llu %7s %7s", &exponent, aid, run, &b1, &b2,
+             outcome, extra) != 6) {
+    return false;
+  }
+  const string o = outcome;
+  if (!exponent || (o != "F" && o != "NF")) { return false; }
+  out.exponent = exponent;
+  out.aid = string(aid) == "-" ? "" : aid;
+  out.run = run;
+  out.b1 = b1;
+  out.b2 = b2;
+  out.factor = o == "F";
+  return true;
+}
+
+const char* REPORTED_HEADER =
+    "# Mp_p-1_gpu: runs whose result is already in the results file, for queue\n"
+    "# entries that are not finished yet. A restart skips them rather than redo\n"
+    "# and report them twice; a line goes when its entry leaves the queue.\n"
+    "# exponent  assignment-ID  run  B1  B2  F(actor)/NF\n";
+
+// Replaces path with content, or deletes it when content is empty. Retried for
+// a few seconds like consumeLocked's rename: a sharing violation clears soon.
+bool replaceOrRemove(const string& path, const string& content) {
+  std::error_code ec;
+  if (content.empty()) {
+    for (Timer t;;) {
+      filesystem::remove(path, ec);
+      if (!ec || t.at() >= 5.0) { break; }
+      Timer::usleep(50'000);
+    }
+    return !ec;
+  }
+  const string tmp = path + ".tmp";
+  FILE* f = fopen(tmp.c_str(), "w");
+  if (!f) { return false; }
+  bool ok = fputs(REPORTED_HEADER, f) >= 0 && fputs(content.c_str(), f) >= 0;
+  if (fclose(f) != 0) { ok = false; }
+  if (!ok) { remove(tmp.c_str()); return false; }
+  for (Timer t;;) {
+    filesystem::rename(tmp, path, ec);
+    if (!ec || t.at() >= 5.0) { break; }
+    Timer::usleep(50'000);
+  }
+  if (ec) { remove(tmp.c_str()); }
+  return !ec;
+}
+
+} // namespace
+
+string reportedPath(const string& worktodoFile) { return worktodoFile + ".reported"; }
+
+ReportedRuns::ReportedRuns(string path_, u32 exponent_, string aid_)
+    : path(std::move(path_)), exponent(exponent_), aid(std::move(aid_)) {
+  FILE* f = fopen(path.c_str(), "r");
+  if (!f) { return; }        // nothing reported yet
+  string raw;
+  while (readRawLine(f, raw)) {
+    ReportedLine r;
+    if (parseReported(raw, r) && r.exponent == exponent && sameAid(r.aid, aid)) {
+      done[runKey(r.run, r.b1, r.b2)] = r.factor;
+    }
+  }
+  fclose(f);
+}
+
+std::optional<bool> ReportedRuns::find(const string& run, u64 b1, u64 b2) const {
+  const auto it = done.find(runKey(run, b1, b2));
+  if (it == done.end()) { return std::nullopt; }
+  return it->second;
+}
+
+bool ReportedRuns::add(const string& run, u64 b1, u64 b2, bool factor) {
+  done[runKey(run, b1, b2)] = factor;
+  std::error_code ec;
+  const bool fresh = !filesystem::exists(path, ec);
+  FILE* f = fopen(path.c_str(), "a");
+  bool ok = f != nullptr;
+  if (f) {
+    if (fresh) { fputs(REPORTED_HEADER, f); }
+    fprintf(f, "%u %s %s %llu %llu %s\n", exponent, aid.empty() ? "-" : aid.c_str(),
+            run.c_str(), (unsigned long long) b1, (unsigned long long) b2, factor ? "F" : "NF");
+    ok = !ferror(f);
+    if (fclose(f) != 0) { ok = false; }
+  }
+  if (!ok) {
+    incomplete = true;
+    log("  WARNING: could not record in %s that %s of M%u is reported --\n"
+        "  if this entry is restarted before it finishes, that result is sent again\n",
+        path.c_str(), run.c_str(), exponent);
+  }
+  return ok;
+}
+
+void forgetReported(const string& path, u32 exponent, const string& aid,
+                    const vector<WorktodoEntry>& left) {
+  FILE* f = fopen(path.c_str(), "r");
+  if (!f) { return; }
+  string keep, raw;
+  bool changed = false;
+  while (readRawLine(f, raw)) {
+    ReportedLine r;
+    if (!parseReported(raw, r)) {
+      const string t = trim(stripEol(raw));
+      if (!t.empty() && t[0] != '#') { changed = true; }   // a damaged line goes too
+      continue;
+    }
+    bool live = !(r.exponent == exponent && sameAid(r.aid, aid));
+    if (live) {
+      live = std::any_of(left.begin(), left.end(), [&r](const WorktodoEntry& e) {
+        return e.exponent == r.exponent && sameAid(e.aid, r.aid);
+      });
+    }
+    if (live) {
+      keep += trim(stripEol(raw)) + "\n";
+    } else {
+      changed = true;
+    }
+  }
+  fclose(f);
+  if (!changed) { return; }
+  if (!replaceOrRemove(path, keep)) {
+    log("  WARNING: could not update %s; what is left there can only skip work\n"
+        "  already in the results file\n", path.c_str());
+  }
 }
 
 namespace {
@@ -1669,7 +1842,235 @@ int runWorktodoTests() {
           && after.size() == 1 && after[0].exponent == 1000033;
       result(ok, "T10 a reader holding worktodo.txt open delays the consume instead of failing it");
     }
+    { // T11
+      const string AID = "0123456789ABCDEF0123456789ABCDEF";
+      writeRaw(TEST_FILE, "1000003\n# note\nPfactor=" + AID + ",1,2,1000033,-1,75,2\n\n1000037\n");
+      vector<WorktodoEntry> entries, left;
+      string err;
+      loadWorktodo(TEST_FILE, entries, err);
+      const bool consumed = entries.size() == 3
+          && consumeWorktodoEntry(TEST_FILE, entries[0], err, nullptr, nullptr, &left);
+      const bool shape = consumed && left.size() == 2
+          && left[0].exponent == 1000033 && left[0].aid == AID && left[0].lineNo == 2
+          && left[1].exponent == 1000037 && left[1].aid.empty() && left[1].lineNo == 4;
+      // Their line numbers are the file's as it now stands: consuming by them works.
+      vector<WorktodoEntry> after;
+      const bool usable = shape && consumeWorktodoEntry(TEST_FILE, left[1], err)
+          && loadWorktodo(TEST_FILE, after, err) && after.size() == 1
+          && after[0].exponent == 1000033;
+      // A consume that fails leaves `left` as it was.
+      vector<WorktodoEntry> untouched(1);
+      WorktodoEntry gone;
+      gone.exponent = 1000003;
+      gone.lineNo = 1;
+      const bool failedClean = !consumeWorktodoEntry(TEST_FILE, gone, err, nullptr, nullptr, &untouched)
+          && untouched.size() == 1 && untouched[0].exponent == 0;
+      result(shape && usable && failedClean,
+             "T11 a consume hands back the entries still queued, as they now stand in the file");
+    }
     filesystem::remove(LCK);
+  }
+
+  printf("\n  U. runs already reported: a restart does not report them again (ReportedRuns)\n");
+  {
+    const string RP = reportedPath(TEST_FILE);
+    filesystem::remove(RP);
+    filesystem::remove(RP + ".tmp");
+    auto result = [&](bool ok, const char* what) {
+      if (!ok) { ++fails; }
+      printf("     %s  %s\n", ok ? "PASS" : "FAIL", what);
+    };
+    // The file's record lines, without its header comment.
+    auto records = [](const string& path) {
+      string out, raw;
+      FILE* f = fopen(path.c_str(), "r");
+      if (!f) { return out; }
+      while (readRawLine(f, raw)) {
+        const string t = trim(stripEol(raw));
+        if (!t.empty() && t[0] != '#') { out += t + "\n"; }
+      }
+      fclose(f);
+      return out;
+    };
+    const string AID = "0123456789ABCDEF0123456789ABCDEF";
+    const string aid = "0123456789abcdef0123456789abcdef";
+    const string OTHER = "FEDCBA9876543210FEDCBA9876543210";
+
+    { // U1
+      ReportedRuns r(RP, 1000003, "");
+      bool ok = !r.find("P-1", 20000, 400000) && r.allRecorded() && !filesystem::exists(RP);
+      r.leftUnrecorded();
+      ok = ok && !r.allRecorded();
+      result(ok, "U1 no file is an empty record, and looking does not create one");
+    }
+    { // U2
+      bool added;
+      {
+        ReportedRuns r(RP, 1000003, "");
+        added = r.add("P+1/1", 20000, 400000, false) && r.add("P+1/2", 20000, 20000, true)
+             && r.add("P-1", 20000, 400000, false) && r.allRecorded();
+      }
+      const ReportedRuns again(RP, 1000003, "");
+      const std::optional<bool> a = again.find("P+1/1", 20000, 400000);
+      const std::optional<bool> b = again.find("P+1/2", 20000, 20000);
+      const std::optional<bool> c = again.find("P-1", 20000, 400000);
+      const bool ok = added && a && !*a && b && *b && c && !*c
+          && !again.find("P-1", 20000, 400001) && !again.find("P-1", 40000, 400000)
+          && !again.find("P+1/3", 20000, 400000) && !again.find("P+1/1", 20000, 20000)
+          && records(RP) == "1000003 - P+1/1 20000 400000 NF\n"
+                            "1000003 - P+1/2 20000 20000 F\n"
+                            "1000003 - P-1 20000 400000 NF\n";
+      result(ok, "U2 a recorded run is found again only at its exact bounds, with its outcome");
+    }
+    { // U3
+      // Pfactor=N/A and Pfactor=0 parse to no ID -- the same entry as a bare line.
+      WorktodoEntry na, zero;
+      string err;
+      const bool none = parseWorktodoLine("Pfactor=N/A,1,2,1000003,-1,75,2", 1, na, err)
+          && parseWorktodoLine("Pfactor=0,1,2,1000003,-1,75,2", 1, zero, err)
+          && ReportedRuns(RP, 1000003, na.aid).find("P-1", 20000, 400000)
+          && ReportedRuns(RP, 1000003, zero.aid).find("P-1", 20000, 400000);
+      // A real ID is an entry of its own: it does not see the records without
+      // one, they do not see it, nor does another ID. Case does not matter.
+      bool own;
+      {
+        ReportedRuns r(RP, 1000003, AID);
+        own = !r.find("P-1", 20000, 400000) && r.add("P-1", 20000, 400000, true);
+      }
+      own = own && ReportedRuns(RP, 1000003, aid).find("P-1", 20000, 400000).value_or(false)
+          && !ReportedRuns(RP, 1000003, OTHER).find("P-1", 20000, 400000)
+          && !ReportedRuns(RP, 1000003, "").find("P-1", 20000, 400000).value_or(true)
+          && !ReportedRuns(RP, 1000033, "").find("P-1", 20000, 400000);
+      result(none && own, "U3 N/A, 0 and no ID are one key; a real ID matches only itself, in any case");
+    }
+    { // U4
+      writeRaw(RP, string(REPORTED_HEADER)
+               + "1000003 - P-1 20000\n"                       // too few fields
+               + "garbage\n"
+               + "1000003 - P-1 20000 400000 MAYBE\n"          // no such outcome
+               + "1000003 - P-1 20000 400000 NF extra\n"       // too many fields
+               + "0 - P-1 20000 400000 NF\n"                   // no exponent
+               + "1000033 - P+1/1 20000 400000 NF\n"
+               + "1000003 - P+1/1 20000 400000 F");            // last line, no newline
+      const ReportedRuns r(RP, 1000003, "");
+      const bool loaded = r.find("P+1/1", 20000, 400000).value_or(false)
+          && !r.find("P-1", 20000, 400000) && !r.find("P-1", 20000, 20000);
+      vector<WorktodoEntry> left(2);
+      left[0].exponent = 1000003;
+      left[1].exponent = 1000033;
+      forgetReported(RP, 1000037, "", left);
+      const bool cleaned = records(RP) == "1000033 - P+1/1 20000 400000 NF\n"
+                                          "1000003 - P+1/1 20000 400000 F\n";
+      result(loaded && cleaned, "U4 damaged lines are not records, and the next cleanup drops them");
+    }
+    { // U5
+      writeRaw(RP, string(REPORTED_HEADER)
+               + "1000003 - P+1/1 20000 400000 NF\n"
+               + "1000003 " + AID + " P+1/1 20000 400000 NF\n"
+               + "1000033 - P+1/1 20000 400000 NF\n"
+               + "1000037 " + OTHER + " P-1 20000 400000 NF\n");
+      vector<WorktodoEntry> left(3);
+      left[0].exponent = 1000003;                    // the same line, queued again
+      left[1].exponent = 1000003;
+      left[1].aid = aid;                             // lower case: still that ID
+      left[2].exponent = 1000033;
+      forgetReported(RP, 1000003, "", left);
+      const bool ok = records(RP) == "1000003 " + AID + " P+1/1 20000 400000 NF\n"
+                                     "1000033 - P+1/1 20000 400000 NF\n";
+      result(ok, "U5 cleanup drops the finished entry's runs, even if it is queued again, and those\n"
+                 "           of entries no longer queued; the rest stay");
+    }
+    { // U6
+      forgetReported(RP, 1000033, "", {});
+      result(!filesystem::exists(RP) && !filesystem::exists(RP + ".tmp"),
+             "U6 the file is deleted once nothing in it is still queued");
+    }
+    { // U7
+      writeRaw(RP, REPORTED_HEADER);
+      _chmod(RP.c_str(), _S_IREAD);
+      printf("     (one WARNING expected:)\n");
+      ReportedRuns r(RP, 1000003, "");
+      const bool wrote = r.add("P+1/1", 20000, 400000, true);
+      const bool ok = !wrote && r.find("P+1/1", 20000, 400000).value_or(false) && !r.allRecorded();
+      _chmod(RP.c_str(), _S_IREAD | _S_IWRITE);
+      filesystem::remove(RP);
+      result(ok, "U7 a record that cannot be written: warned, still skipped within this job,\n"
+                 "           and not claimed as recorded");
+    }
+    filesystem::remove(RP);
+    filesystem::remove(RP + ".tmp");
+  }
+
+  printf("\n  V. a finished job's save files are deleted, and nothing else (deleteSaveFiles)\n");
+  {
+    const string DIR = "selftest-saves";
+    std::error_code ec;
+    filesystem::remove_all(DIR, ec);
+    filesystem::create_directory(DIR, ec);
+    auto result = [&](bool ok, const char* what) {
+      if (!ok) { ++fails; }
+      printf("     %s  %s\n", ok ? "PASS" : "FAIL", what);
+    };
+    auto at = [&DIR](const string& name) { return DIR + "/" + name; };
+
+    { // V1
+      const vector<string> doomed = {
+        "pm1_1000003_b1_20000.save",              // P-1 stage 1
+        "pm1_1000003_b1_40000.save",              // ... extended to a larger B1
+        "pm1_1000003_s2_20000_400000.save",       // P-1 stage 2
+        "pp1_1000003_b1_20000_n2d7.save",         // P+1 stage 1
+        "pp1_1000003_s2_20000_400000_s1.save",    // P+1 stage 2
+        "pp1_1000003_b1_20000_s3.save",           // P+1 stage 1, named as before 1.9.4
+        "pm1_1000003_b1_80000.save.tmp",          // left by an interrupted write
+      };
+      const vector<string> spared = {
+        "pm1_10000039_b1_20000.save",             // other exponents
+        "pm1_100000_b1_20000.save",
+        "pp1_1000033_b1_20000_n2d7.save",
+        "pm1_1000003.save",                       // not names this program writes
+        "pm1_1000003_b1_20000.save.bak",
+        "pm1_1000003_b1_20000.saved",
+        "old_pm1_1000003_b1_20000.save",
+        "pm1_1000003_mine.save",                  // a configured checkpoint_file
+        "pm1_1000003_mine.save.tmp",              // ... and its temporary
+      };
+      bool made = true;
+      for (const string& n : doomed) { made = writeRaw(at(n), "x") && made; }
+      for (const string& n : spared) { made = writeRaw(at(n), "x") && made; }
+      made = filesystem::create_directory(at("pm1_1000003_x.save"), ec) && made;
+      // Spelled differently from how the directory listing names them.
+      const vector<string> exclude = {at("pm1_1000003_mine.save"),
+                                      "./" + DIR + "/../" + DIR + "/pm1_1000003_mine.save.tmp"};
+      const DeletedSaves d = deleteSaveFiles(1000003, exclude, DIR);
+      bool ok = made && d.files == doomed.size() && d.bytes == doomed.size() && d.failed == 0;
+      for (const string& n : doomed) { ok = ok && !filesystem::exists(at(n)); }
+      for (const string& n : spared) { ok = ok && filesystem::exists(at(n)); }
+      ok = ok && filesystem::is_directory(at("pm1_1000003_x.save"));
+      result(ok, "V1 every save-file name of the exponent goes; other exponents, other names,\n"
+                 "           a directory and checkpoint_file stay");
+    }
+    { // V2
+      const DeletedSaves none = deleteSaveFiles(1000039, {}, DIR);
+      const DeletedSaves one = deleteSaveFiles(1000033, {}, DIR);
+      const bool ok = none.files == 0 && none.failed == 0 && one.files == 1
+          && !filesystem::exists(at("pp1_1000033_b1_20000_n2d7.save"))
+          && filesystem::exists(at("pm1_10000039_b1_20000.save"));
+      result(ok, "V2 nothing to delete is not an error; another exponent's turn takes only its own");
+    }
+    { // V3
+      const string name = at("pm1_1000039_b1_20000.save");
+      writeRaw(name, "x");
+      FILE* held = fopen(name.c_str(), "rb");      // shares read and write, not delete
+      printf("     (one WARNING expected:)\n");
+      Timer t;
+      const DeletedSaves h = deleteSaveFiles(1000039, {}, DIR);
+      const double took = t.at();
+      if (held) { fclose(held); }
+      const bool ok = held && h.files == 0 && h.failed == 1 && filesystem::exists(name)
+          && took >= 0.9 && took < 3.0;
+      result(ok, "V3 a file another program holds open is retried for a second, then kept with a warning");
+    }
+    filesystem::remove_all(DIR, ec);
   }
 
   filesystem::remove(TEST_FILE);

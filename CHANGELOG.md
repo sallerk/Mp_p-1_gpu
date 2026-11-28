@@ -1,5 +1,120 @@
 # Changelog
 
+## 1.9.11
+
+**A GPU kernel that fails to compile now ends the job with a `FAILED:` line
+instead of aborting the program, a resumed job no longer reports its finished
+runs again, and a finished job's save files are deleted.** No arithmetic
+changed: residues and `results.txt` lines are identical to 1.9.10's apart from
+the version.
+
+### a kernel that failed to compile aborted the program
+
+A compile error was thrown as a type nothing caught, so the program aborted
+(exit code `0xC0000409`): no `FAILED:` line, no pause at exit, no reason in
+the log. An option in `Mp_p-1_gpu-tune-config.txt` that the GPU driver
+rejects did this to every job. Now:
+
+- While the FFT is being chosen, a candidate whose kernels do not compile is
+  skipped (`does not compile -- NOT USING IT`). It is not written to
+  `fft-verified.txt`: one bad option must not blacklist shapes that are
+  fine. If no candidate compiles, the job ends with `FAILED: Can't compile
+  ...`, exit code 2, and its line stays in `worktodo.txt`.
+- The report after `--tune` says `DOES NOT COMPILE here` for such a shape,
+  rather than counting it as computing wrong results.
+- In `--selftest`, a compile failure is a failure, not a SKIP.
+- A `Mp_p-1_gpu-tune-config.txt` whose last line had no newline also aborted
+  every job. It is now read like any hand-edited file.
+- Errors reading or writing a file, or a damaged file, and anything else
+  unexpected, also end with a `FAILED:` line and exit code 2.
+
+### a resumed job reported its finished runs again
+
+This was 1.9.10's known limitation. A job that writes several result lines
+(P+1 with more than one run, or `method = both`) was redone from the start
+when resumed. Each run it had already finished went straight to its gcd from
+its complete checkpoint and wrote its line again, with a new timestamp, and
+AutoPrimeNet sent it to PrimeNet a second time. With `checkpoint = 0` the
+finished runs were also recomputed. The same happened after Ctrl-C while
+waiting to remove a finished job's line.
+
+Now each result is recorded in `worktodo.txt.reported` (named after
+`worktodo_file`) once it is in `results.txt`, one line per run:
+`<exponent> <assignment ID or -> <run> <B1> <B2> <F|NF>`. A restart skips
+the runs recorded for that entry at the same bounds, and says so: `P+1 run 1
+(start 2/7) is already in results.txt -- not redoing it`. A recorded P+1
+factor still ends the P+1 runs. An entry's lines go when its line leaves
+`worktodo.txt`, with any of entries no longer queued, and the file is deleted
+once empty. A line left behind can only skip a run whose result is already
+in `results.txt`: the exponent, assignment ID, run and bounds must all match.
+
+**One exception, on purpose:** an assignment's P-1 no-factor result is not
+recorded. AutoPrimeNet tells PrimeNet that such an assignment is finished only
+if its line is already gone when it reads the result. If the line survives (a
+crash, or Ctrl-C while another program holds the lock), the next start repeats
+the gcds from the checkpoints (all of P-1, with `checkpoint = 0`) and writes
+the result once more as the line is removed, so the assignment is closed. The message after Ctrl-C says
+which of the two will happen.
+
+`results.txt` is now flushed to disk before the run is recorded or the line
+removed, as `worktodo.txt` already was, so a power cut cannot leave either
+without the result.
+
+### save files were never deleted
+
+Every job left its checkpoints behind, about 20 MB per file at the current
+wavefront and two per P-1 job. Now, once a job's line has left
+`worktodo.txt`, that exponent's save files are deleted: every
+`pm1_<p>_*.save` and `pp1_<p>_*.save`, and any `.save.tmp` an interrupted
+write left. The log says `deleted N save file(s) of M<p> (X MB)`. They are
+kept:
+
+- while the same exponent is still queued on another line, so a queued
+  larger B1 can extend them;
+- for an interrupted or failed job, whose line stays;
+- for a `checkpoint_file` you named yourself;
+- always, with the new `keep_save_files = 1`.
+
+So by default a finished exponent can no longer be re-run for free, or have
+its B1 or B2 raised from where it stopped; set `keep_save_files = 1` for
+that. Files that earlier versions left for exponents already finished stay
+until deleted by hand; nothing goes looking for them.
+
+### verified
+
+The full `--selftest` passes, with new checks of the reported-runs record and
+of which save files a finished job deletes (they ran on the final binary; the
+rest of the selftest on the build before it, which differed only in the
+wording of one message). Compiler warnings are unchanged from 1.9.10's. With
+the binary itself, against the released 1.9.10:
+
+- **Kernels that do not compile** (a tune-config option the driver rejects):
+  1.9.10 aborted with `0xC0000409` and no message, both while choosing the
+  FFT and, with `verify_fft = 0`, at stage 1. 1.9.11 skipped every candidate,
+  ended with `FAILED: Can't compile transpose.cl` and exit code 2, kept the
+  line, and wrote nothing to `fft-verified.txt`. A tune-config without a final
+  newline aborted 1.9.10 and is read by 1.9.11, which runs the job. A
+  `tune.txt` without one aborted 1.9.10; 1.9.11 ends with `FAILED: could not
+  read tune.txt`.
+- **Resumed jobs**, each checked against an uninterrupted run of the same job:
+  stopped after P+1 run 1 (also with `checkpoint = 0`, and killed instead of
+  stopped), during run 2's stage 1, during P-1 after three P+1 runs, and with
+  Ctrl-C while another program held `worktodo.txt.lck`. 1.9.10 wrote the
+  finished runs' lines again every time -- 7 lines instead of 4 for `method =
+  both` -- and with `checkpoint = 0` recomputed them. 1.9.11 wrote exactly the
+  uninterrupted run's lines and left no record file behind. An assignment's
+  P-1 no-factor result after Ctrl-C at the lock is written once more by both,
+  after only the gcds, as intended. Also checked: a recorded P+1 factor still
+  ends the P+1 runs; `pp1_runs = 1,1` runs once; a b1 raised between
+  restarts runs at the new bounds.
+- **Save files:** all 8 deleted after a finished `method = both` job; kept
+  with `keep_save_files = 1`; kept while the same exponent was queued again,
+  extended by the second job, then deleted; kept, with the line, when
+  `results.txt` could not be written.
+- **Results unchanged:** for P+1, P-1 and `method = both`, with and without an
+  assignment ID, 1.9.10 and 1.9.11 wrote identical `results.txt` lines apart
+  from version and timestamp, with the same stage-2 accumulators.
+
 ## 1.9.10
 
 **Running alongside AutoPrimeNet can no longer lose an assignment, Ctrl-C can no

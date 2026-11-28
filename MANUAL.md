@@ -133,6 +133,7 @@ touch:
 | `user`, `computer` | written into `results.txt` as `"user"`/`"computer"`, the same fields Prime95 writes, so a manual upload is credited correctly. `username`/`computer_name` are accepted as aliases. Omitted from the line when unset |
 | `wait_for_work` | `yes` waits and rechecks an empty queue, so AutoPrimeNet can refill it; `no` exits instead. The shipped config.txt sets `yes`; the compiled-in value, used only when the key is absent, is `no` |
 | `wait_poll_seconds` | how often to recheck, when `wait_for_work = yes` — default 5 |
+| `keep_save_files` | `0` (default) deletes a finished job's save files once its line has left `worktodo.txt`, unless the same exponent is still queued; `1` keeps them, for raising `b1`/`b2` on that exponent later. See [Save files of finished jobs](#save-files-of-finished-jobs) |
 
 ## worktodo.txt — the exponent queue
 
@@ -291,8 +292,14 @@ Ctrl-C while waiting for a lock:
 - **appending a finished result** — the result is written anyway. A finished
   result is never dropped.
 - **removing a finished job's line** — the line stays, and the program quotes
-  it. Remove it by hand; otherwise the job is redone (cheaply, from its
-  checkpoints) and reported twice.
+  it. Leave it there: since 1.9.11 the next start removes it without redoing
+  or reporting anything (see [Restarts do not report a run
+  twice](#restarts-do-not-report-a-run-twice)). The exception is an
+  assignment's P-1 no-factor result. The next start repeats its gcds from the
+  checkpoints and writes it once more, as the line is removed:
+  AutoPrimeNet tells PrimeNet the assignment is finished only for a result
+  whose line is already gone. Removing the line by hand skips that, and
+  PrimeNet is never told the assignment is finished.
 
 **Adding work by hand while both programs run:** do not edit `worktodo.txt`
 directly — an edit can collide with either program's changes. Put the lines in
@@ -694,16 +701,58 @@ difference:
   two; nothing about the accumulator requires it to match.
 
 So the sensible way to work an exponent is to start at modest bounds and raise
-them if nothing turns up. Re-running an exponent that is already finished at
-those bounds does no GPU work at all.
+them if nothing turns up. That needs the earlier run's save files, which since
+1.9.11 are deleted when a job finishes unless the exponent is still queued or
+`keep_save_files = 1` (see below). While they are there, re-running an
+exponent that is already finished at those bounds does no GPU work at all.
 
 Both are on by default; `extend = 0` in `config.txt` turns them off.
 
 Checkpoints are named `pm1_<exponent>_b1_<B1>.save` (stage 1) and
-`pm1_<exponent>_s2_<B1>_<B2>.save` (stage 2). Deleting them costs work, never
+`pm1_<exponent>_s2_<B1>_<B2>.save` (stage 2), about 20 MB each at the current
+wavefront. Deleting them costs work, never
 correctness — every field that could make a residue mean something else is
 recorded and checked, so a file that does not match the job is refused, not
 adapted.
+
+### Save files of finished jobs
+
+Once a job's line has left `worktodo.txt`, its results being in
+`results.txt`, the program deletes that exponent's save files from the
+folder: every `pm1_<p>_*.save` and `pp1_<p>_*.save` (both stages, any B1, B2
+or P+1 start) and any `.save.tmp` an interrupted write left. The log says
+`deleted N save file(s) of M<p> (X MB)`.
+
+Kept instead:
+
+- everything, with `keep_save_files = 1` — for raising `b1` or `b2` on a
+  finished exponent later;
+- the files of an exponent still queued on another line, so a queued larger
+  B1 can extend them (`keeping M<p>'s save files: it is queued again`);
+- the files of an interrupted or failed job, whose line stays;
+- a `checkpoint_file` you named yourself.
+
+Before 1.9.11 nothing was deleted. Files that older versions left for
+exponents already finished stay until deleted by hand; nothing goes looking
+for them.
+
+### Restarts do not report a run twice
+
+A job can write several result lines: one per P+1 run, then P-1's with
+`method = both`. Each is recorded in `worktodo.txt.reported` (named after
+`worktodo_file`) as soon as it is in `results.txt`. A restarted job skips the
+runs recorded there, at the same bounds, and says so (`P+1 run 1 ... is
+already in results.txt -- not redoing it`). A recorded P+1 factor still ends
+the P+1 runs, as it did when found. The record of a job goes when its line
+does, and the file is deleted once empty. Before 1.9.11, a restart redid the
+whole job from its checkpoints and wrote every finished run's line again, and
+AutoPrimeNet sent each one to PrimeNet a second time.
+
+One result is deliberately not recorded: an assignment's P-1 no-factor result.
+AutoPrimeNet tells PrimeNet that such an assignment is finished only if its
+line is already gone when it reads the result, so when the line survives a
+crash, the next start repeats the gcds from the checkpoints (all of P-1, with
+`checkpoint = 0`) and writes the result again as the line is removed.
 
 An interrupted B1 extension resumes as an extension, from the smaller B1's
 completed checkpoint, so keep that file until the extension finishes. If it is
@@ -733,7 +782,9 @@ for both methods at once. Checkpointing and
 interrupted-walk resume work the same way as P-1's, per start:
 `pp1_<exponent>_b1_<B1>_n<num>d<den>.save` (stage 1, e.g. `_n2d7` for start
 2/7) and `pp1_<exponent>_s2_<B1>_<B2>_s<id>.save` (stage 2, where
-`id = num*256 + den`, so `s519` for 2/7). Raising B2 on a
+`id = num*256 + den`, so `s519` for 2/7). They are deleted with the P-1 files
+when the job finishes (see [Save files of finished
+jobs](#save-files-of-finished-jobs)). Raising B2 on a
 completed P+1 stage 2 does **not** yet reuse the earlier walk the way P-1's
 does — see Scope below.
 
@@ -880,8 +931,10 @@ GPU. `engine`,
 `pm1`, `pp1`, `extend`, `stage2`, `b2extend` and `pp1stage2` exercise the GPU
 against exact CPU arithmetic and against known factors of real Mersenne
 numbers. `worktodo` and `results` also check the lock files against
-another program's locks, Ctrl-C and exceptions, and `extend` checks that an
-interrupted extension resumes to the same residue as one that never stopped.
+another program's locks, Ctrl-C and exceptions; `worktodo` also checks the
+record of reported runs and which save files a finished job deletes; and
+`extend` checks that an interrupted extension resumes to the same residue as
+one that never stopped.
 
 `--selftest=results` is worth singling out. It checks the exact field set and
 field **order** of every line `results.txt` can hold, against Prime95's, and
@@ -951,7 +1004,8 @@ the real length instead of reusing the job's.
   re-walks the whole range from B1 rather than only the new part. An
   identical re-run at the *same* B2 is not affected by this — like P-1's, a
   completed P+1 stage 2 leaves its accumulator behind and a later run at the
-  same bounds skips straight to the gcd. The checkpoint format has room for
+  same bounds skips straight to the gcd, as long as the file is kept (see
+  Save files of finished jobs, above). The checkpoint format has room for
   true extension later.
 - **Bound selection ignores work already done.** Raising B2 on a finished stage 2
   is cheap for P-1 (not yet for P+1, per above), but `auto` still picks bounds

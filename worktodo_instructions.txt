@@ -15,7 +15,15 @@ HOW THE QUEUE WORKS
 
   If a job is interrupted (Ctrl+C, or the program is killed), its line stays
   untouched -- relaunching resumes that exponent from its checkpoint, then
-  continues down the queue.
+  continues down the queue. A job that writes several results (P+1 runs, or
+  method = both) does not redo or re-report the runs it already finished:
+  they are recorded in worktodo.txt.reported until its line is removed.
+  (One exception, an assignment's P-1 no-factor result, is explained in
+  MANUAL.md under "Restarts do not report a run twice".)
+
+  Once a job's line is removed, its save files (pm1_<p>_*.save,
+  pp1_<p>_*.save) are deleted, unless the same exponent is still queued or
+  config.txt sets keep_save_files = 1.
 
   If a job FAILS -- an error, not "no factor found"; for example an exponent
   too small for any FFT shape to hold -- the queue stops there and that line

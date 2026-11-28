@@ -285,6 +285,20 @@ extend = 1
 
 
 # ---------------------------------------------------------------------------
+#  SAVE FILES OF FINISHED JOBS.
+#
+#  0 (default): once a job's line has left worktodo.txt, the exponent's save
+#  files are deleted -- every pm1_<p>_*.save and pp1_<p>_*.save, about 40 MB
+#  per P-1 job at the current wavefront. They are kept while the same
+#  exponent is still queued on another line, so a queued larger B1 can extend
+#  them, and whenever a job is interrupted or fails, since its line stays.
+#  A checkpoint_file you named yourself is never deleted.
+#  1: keep them all, to raise b1 or b2 on a finished exponent later (`extend`).
+# ---------------------------------------------------------------------------
+keep_save_files = 0
+
+
+# ---------------------------------------------------------------------------
 #  AUTOPRIMENET INTEROP.
 #
 #  worktodo.txt accepts Pfactor=, Pminus1= and Pplus1= assignment lines

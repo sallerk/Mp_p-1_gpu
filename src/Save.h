@@ -19,6 +19,7 @@
 #include "common.h"
 
 #include <string>
+#include <vector>
 
 // Bump when the meaning of the residue changes -- a different base, a different
 // E construction, anything that makes an old file wrong rather than merely old.
@@ -64,3 +65,19 @@ bool saveState(const std::string& path, const SaveState& s, std::string& err);
 // extension (see baseB1) is refused unless acceptPartialExtension is set.
 bool loadState(const std::string& path, const SaveState& want, SaveState& out,
                std::string& err, bool acceptPartialExtension = false);
+
+// Once a worktodo entry is finished and its line is gone: deletes every save
+// file this program writes for that exponent in `dir` -- pm1_<p>_*.save (stage
+// 1 at any B1, extensions included; stage 2 at any B1/B2) and pp1_<p>_*.save
+// (every P+1 start, pre-1.9.4 names too), plus any .save.tmp an interrupted
+// write left. <p> must match exactly: M1000 never touches M10000's files.
+// Regular files only, no recursion, and nothing named in `exclude` (a
+// configured checkpoint_file). A file another program holds open is retried
+// for a second, then left with a warning.
+struct DeletedSaves {
+  u32 files = 0;
+  u64 bytes = 0;
+  u32 failed = 0;
+};
+DeletedSaves deleteSaveFiles(u32 exponent, const std::vector<std::string>& exclude,
+                             const std::string& dir = ".");

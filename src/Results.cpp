@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <io.h>                 // _commit
 #include "BigInt.h"
 
 #include <algorithm>
@@ -182,8 +183,11 @@ bool writeResultJson(const Config& cfg, const char* worktype, u64 b1, u64 b2,
     tail();
     fprintf(f, "}\n");
   }
-  // A full disk surfaces here, not at fopen: fprintf only buffers.
-  bool ok = !ferror(f);
+  // A full disk surfaces here, not at fopen: fprintf only buffers. And on to
+  // the disk itself, not just the OS cache, before returning: the caller goes
+  // on to record the run as reported (Worktodo.h) and to remove its worktodo
+  // line, and a power cut must not leave either on disk without the result.
+  bool ok = fflush(f) == 0 && !ferror(f) && _commit(_fileno(f)) == 0;
   if (fclose(f) != 0) { ok = false; }
   if (!ok) { printf("  WARNING: writing to %s failed\n", cfg.resultsFile.c_str()); }
   return ok;

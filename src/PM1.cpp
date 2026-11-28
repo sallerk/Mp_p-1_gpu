@@ -780,10 +780,10 @@ PP1Result runPP1Stage1(Gpu& gpu, const Config& cfg, u64 b1, Pp1Start start,
 // (Gpu::pp1Stage2) for the pairing derivation; this is the driver around it --
 // resume, checkpoint, progress, gcd, factor splitting -- structured like
 // runPM1Stage2 but simpler: no B2-extension search (out of scope for this
-// version, see Pp1Stage2Save.h), so the checkpoint is deleted on clean finish
-// exactly like P-1's stage-2 checkpoint did before B2 extension existed --
-// nothing will ever read a completed record as a seed, so keeping one around
-// would just be a large unused file.
+// version, see Pp1Stage2Save.h). A clean finish leaves a COMPLETED record, so
+// an identical re-run while the entry is still queued skips the walk; it goes
+// with the job's other save files once the entry leaves worktodo.txt, unless
+// keep_save_files is set (main.cpp's queue loop, Save.h's deleteSaveFiles).
 // ---------------------------------------------------------------------------
 PP1Stage2Result runPP1Stage2(Gpu& gpu, const Config& cfg, const Words& y1,
                              Pp1Start start, u64 b1, u64 b2, u32 d, u32 w,
@@ -1224,9 +1224,12 @@ PM1Stage2Result runPM1Stage2(Gpu& gpu, const Config& cfg, const Words& stage1Res
                "      (%llu of %llu muls); the rest of the walk is skipped\n",
                ph(4), pct, (unsigned long long) stoppedAt.done,
                (unsigned long long) total);
-        // Real work, and a legitimate resume point if this exponent is ever
-        // re-run with that factor declared known -- the accumulator is bound
-        // to the stage-1 residue, so it cannot be misapplied elsewhere.
+        // Real work, and a resume point if this exponent is re-run with that
+        // factor declared known -- the accumulator is bound to the stage-1
+        // residue, so it cannot be misapplied elsewhere. Only while the file
+        // survives, though: once the entry leaves worktodo.txt the job's save
+        // files are deleted unless keep_save_files is set or the exponent is
+        // queued again (main.cpp's queue loop).
         if (cfg.checkpoint) { save(stoppedAt); }
       }
       return res;

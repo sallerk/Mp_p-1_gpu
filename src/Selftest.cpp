@@ -10,6 +10,7 @@
 #include "Gcd.h"
 #include "Gpu.h"
 #include "GpuCommon.h"
+#include "KernelCompiler.h"
 #include "log.h"
 #include "PM1.h"
 #include "Queue.h"
@@ -651,12 +652,23 @@ const double TIME_PRP_FAILED = 99999.0;
 // 1 the longest (20000). Ten is plenty to decide whether a config computes
 // CORRECTLY, which is all this was originally for. It is not enough to decide
 // which of two working configs is faster -- see SEARCH_QUICK below.
+//
+// A kernel that does not compile is not a verdict on the transform: it is
+// usually a kernel option (Mp_p-1_gpu-tune-config.txt) or the driver, and
+// recording it as "computes wrong results" would blacklist every candidate
+// for this exponent in fft-verified.txt until the file was deleted. With
+// buildError set, such a candidate returns false and the message lands there
+// for the caller to handle; without it, the KernelCompileError propagates.
 bool verifyOne(GpuCommon shared, Queue* q, u32 E, const FFTConfig& fft, double* cost,
-               int quick = 10) {
+               int quick = 10, std::string* buildError = nullptr) {
   try {
     const double c = Gpu::make(q, E, shared, fft, {}, false)->timePRP(quick);
     if (cost) { *cost = c; }
     return c < TIME_PRP_FAILED;
+  } catch (const KernelCompileError& e) {
+    if (!buildError) { throw; }
+    *buildError = e.what();
+    return false;
   } catch (const char* s) {
     // A stop request is not this config failing -- swallowing it would turn one
     // Ctrl-C into "that candidate is broken, on to the next", and the user
@@ -694,7 +706,7 @@ void recommendFFT(GpuCommon shared, Queue* q, u32 E) {
 
   string bestSpec;
   double bestCost = 0;
-  int usable = 0, broken = 0;
+  int usable = 0, broken = 0, noBuild = 0;
 
   for (const TuneEntry& e : entries) {
     // maxExp() alone is only an upper bound -- a transform can equally be too
@@ -706,10 +718,14 @@ void recommendFFT(GpuCommon shared, Queue* q, u32 E) {
     if (double(E) / double(e.fft.size()) < e.fft.minBpw()) { continue; }  // too few bits/word
     printf("  %-22s %8.1f us/it ... ", e.fft.spec().c_str(), e.cost);
     fflush(stdout);
-    if (verifyOne(shared, q, E, e.fft, nullptr)) {
+    std::string buildError;
+    if (verifyOne(shared, q, E, e.fft, nullptr, 10, &buildError)) {
       ++usable;
       printf("verified\n");
       if (bestSpec.empty()) { bestSpec = e.fft.spec(); bestCost = e.cost; }
+    } else if (!buildError.empty()) {
+      ++noBuild;
+      printf("DOES NOT COMPILE here (%s) -- do not use\n", buildError.c_str());
     } else {
       ++broken;
       printf("COMPUTES WRONG RESULTS -- do not use\n");
@@ -732,7 +748,7 @@ void recommendFFT(GpuCommon shared, Queue* q, u32 E) {
            "  To stop tune.txt listing them, delete tune.txt (not\n"
            "  Mp_p-1_gpu-tune-config.txt, which holds unrelated kernel options) and\n"
            "  re-run --tune.\n",
-           broken, usable + broken, E);
+           broken, usable + broken + noBuild, E);
   }
   if (!usable) {
     printf("\n  NOTHING in tune.txt is usable. Do not set fft= from it.\n"
@@ -1096,6 +1112,7 @@ FFTConfig chooseVerifiedFFT(GpuCommon shared, Queue* q, u32 E,
   double bestCost = 0;
   double spent = 0;
   u32 nTimed = 0;           // candidates with a usable cost, measured or cached
+  string firstBuildError;   // the first candidate whose kernels did not compile
 
   for (size_t i = 0; i < tries; ++i) {
     const FFTConfig& fft = candidates[i];
@@ -1133,9 +1150,18 @@ FFTConfig chooseVerifiedFFT(GpuCommon shared, Queue* q, u32 E,
     printf("  %s FFT %s ... ", search ? "timing" : "verifying", spec.c_str());
     fflush(stdout);
     double cost = 0;
+    string buildError;
     Timer t;
-    const bool ok = verifyOne(shared, q, E, fft, &cost, search ? SEARCH_QUICK : 10);
+    const bool ok = verifyOne(shared, q, E, fft, &cost, search ? SEARCH_QUICK : 10, &buildError);
     spent += t.at();
+    if (!buildError.empty()) {
+      // Not a verdict on this transform (see verifyOne), so nothing goes into
+      // fft-verified.txt -- the candidate is tried again next time.
+      if (firstBuildError.empty()) { firstBuildError = buildError; }
+      printf("does not compile -- NOT USING IT\n");
+      if (i + 1 < tries) { printf("  trying the next candidate\n"); }
+      continue;
+    }
     appendVerifyCache(E, tag, spec, ok, cost);
     if (!ok) {
       printf("FAILED its correctness check -- NOT USING IT\n");
@@ -1156,6 +1182,13 @@ FFTConfig chooseVerifiedFFT(GpuCommon shared, Queue* q, u32 E,
     return candidates[best];
   }
 
+  // A build failure says more about what to fix than "nothing verified" does:
+  // usually a kernel option, or the driver, rather than the transforms.
+  if (!firstBuildError.empty()) {
+    log("\n  No FFT config could be used for M%u: kernels do not compile.\n"
+        "  Check the options in Mp_p-1_gpu-tune-config.txt, and the GPU driver.\n", E);
+    throw KernelCompileError(firstBuildError);
+  }
   log("\n  No FFT config passed verification for M%u.\n"
       "  Run --tune, or pin a known-good one with -fft <spec>.\n", E);
   throw "no usable FFT config";
@@ -1387,6 +1420,8 @@ int runStage2Tests(GpuCommon shared, Queue* q, const string& fftSpec) {
                fmtDuration(t.at()).c_str());
       } catch (const char* s) {
         printf("     SKIP (%s)\n", s);
+      } catch (const KernelCompileError&) {
+        throw;          // not a SKIP: kernels that do not build fail the selftest
       } catch (const std::exception& e) {
         printf("     SKIP (%s)\n", e.what());
       }
@@ -1460,6 +1495,8 @@ int runStage2Tests(GpuCommon shared, Queue* q, const string& fftSpec) {
              usPerMul / usPerSquaring);
     } catch (const char* s) {
       printf("     SKIP (%s)\n", s);
+    } catch (const KernelCompileError&) {
+      throw;            // not a SKIP: kernels that do not build fail the selftest
     } catch (const std::exception& e) {
       printf("     SKIP (%s)\n", e.what());
     }
@@ -1992,6 +2029,8 @@ int runPp1Stage2Tests(GpuCommon shared, Queue* q, const string& fftSpec) {
              usPerMul / usPerSquaring, CostModel{}.s2MulCost);
     } catch (const char* s) {
       printf("     SKIP (%s)\n", s);
+    } catch (const KernelCompileError&) {
+      throw;            // not a SKIP: kernels that do not build fail the selftest
     } catch (const std::exception& e) {
       printf("     SKIP (%s)\n", e.what());
     }

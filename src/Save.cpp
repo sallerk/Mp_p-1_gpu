@@ -1,7 +1,10 @@
 // Copyright (C) Mp_p-1_gpu
 
 #include "Save.h"
+#include "log.h"
+#include "timeutil.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -150,4 +153,52 @@ bool loadState(const string& path, const SaveState& want, SaveState& out,
   out.residue2 = std::move(residue2);
   out.seed = h.seed;
   return true;
+}
+
+DeletedSaves deleteSaveFiles(u32 exponent, const vector<string>& exclude, const string& dir) {
+  DeletedSaves out;
+  const string p = to_string(exponent);
+  const string prefixes[] = {"pm1_" + p + "_", "pp1_" + p + "_"};
+  auto startsWith = [](const string& s, const string& pre) { return s.compare(0, pre.size(), pre) == 0; };
+  auto endsWith = [](const string& s, const string& suf) {
+    return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
+  };
+  auto canonical = [](const filesystem::path& f) {
+    std::error_code ec;
+    return filesystem::absolute(f, ec).lexically_normal().string();
+  };
+  vector<string> excluded;
+  for (const string& e : exclude) { excluded.push_back(canonical(e)); }
+
+  // Names first, deletions after: removing entries while a directory_iterator
+  // is walking them is unspecified.
+  vector<filesystem::path> victims;
+  std::error_code ec;
+  for (filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code fec;
+    if (!it->is_regular_file(fec)) { continue; }
+    const string name = it->path().filename().string();
+    if (!startsWith(name, prefixes[0]) && !startsWith(name, prefixes[1])) { continue; }
+    if (!endsWith(name, ".save") && !endsWith(name, ".save.tmp")) { continue; }
+    if (find(excluded.begin(), excluded.end(), canonical(it->path())) != excluded.end()) { continue; }
+    victims.push_back(it->path());
+  }
+
+  for (const filesystem::path& f : victims) {
+    std::error_code sec, rec;
+    const uintmax_t size = filesystem::file_size(f, sec);
+    for (Timer t;;) {
+      filesystem::remove(f, rec);
+      if (!rec || t.at() >= 1.0) { break; }
+      Timer::usleep(50'000);
+    }
+    if (rec) {
+      ++out.failed;
+      log("  WARNING: could not delete %s: %s\n", f.string().c_str(), rec.message().c_str());
+    } else {
+      ++out.files;
+      if (!sec) { out.bytes += size; }
+    }
+  }
+  return out;
 }

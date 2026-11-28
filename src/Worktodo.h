@@ -25,6 +25,8 @@
 
 #include "common.h"
 
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -99,10 +101,67 @@ bool loadWorktodo(const std::string& path, std::vector<WorktodoEntry>& out,
 // AutoPrimeNet under a new assignment, between load and consume. On any
 // mismatch or I/O failure, returns false with err set and the file is left
 // untouched. `alreadyHeld`, if it holds path's lock, is used instead of
-// taking it again.
+// taking it again. `left`, on success, receives the entries still queued,
+// read under the same lock -- fresher than anything loaded before the job.
 bool consumeWorktodoEntry(const std::string& path, const WorktodoEntry& entry,
                           std::string& err, bool* interrupted = nullptr,
-                          const FileLock* alreadyHeld = nullptr);
+                          const FileLock* alreadyHeld = nullptr,
+                          std::vector<WorktodoEntry>* left = nullptr);
+
+// ---- runs already reported for an unfinished entry -------------------------
+// One entry can write several result lines: one per P+1 run, then P-1's. A
+// restart used to replay the whole entry, and every run that had already
+// finished skipped to its gcd from the complete checkpoint and wrote its line
+// AGAIN -- new timestamp, so AutoPrimeNet sent it to PrimeNet a second time.
+// The same happened after Ctrl-C while waiting to remove a finished line.
+//
+// reportedPath(worktodo_file), normally worktodo.txt.reported, records each
+// run the moment its line is in the results file, and a restart skips what is
+// recorded. One line per run:
+//     <exponent> <assignment ID, or -> <run> <B1> <B2> <F|NF>
+// run being "P-1" or "P+1/<n>", the bounds its targets (B2 = B1 without a
+// stage 2). Keyed on the bounds and the exact ID, a line left behind -- a
+// crash before the entry's cleanup -- can only ever skip a computation whose
+// result is already in the results file.
+std::string reportedPath(const std::string& worktodoFile);
+
+class ReportedRuns {
+public:
+  // Loads the recorded runs of one entry (exponent + aid, "" = none). A
+  // missing file is an empty record.
+  ReportedRuns(std::string path, u32 exponent, std::string aid);
+
+  // nullopt if the run was not reported at these bounds; otherwise whether
+  // its result was a factor.
+  std::optional<bool> find(const std::string& run, u64 b1, u64 b2) const;
+
+  // Records a reported run: in memory first, so a run listed twice in one
+  // job is skipped even if the file cannot be written, then appended to the
+  // file. Never throws; false, after a warning, if the file write failed.
+  bool add(const std::string& run, u64 b1, u64 b2, bool factor);
+
+  // For a result deliberately left unrecorded (see runOneJob's mustAppend).
+  void leftUnrecorded() { incomplete = true; }
+
+  // Whether every result written so far is recorded, i.e. a restart would
+  // skip all of them.
+  bool allRecorded() const { return !incomplete; }
+
+private:
+  std::string path;
+  u32 exponent;
+  std::string aid;
+  std::map<std::string, bool> done;   // "<run> <b1> <b2>" -> factor
+  bool incomplete = false;
+};
+
+// After an entry is consumed: drops its own recorded runs (even if an
+// identical entry is still queued -- that one has to run for itself), and any
+// whose exponent + ID no longer appears in `left`. Deletes the file once it
+// holds nothing. A failure is only a warning: what is left behind can only
+// skip work already reported.
+void forgetReported(const std::string& path, u32 exponent, const std::string& aid,
+                    const std::vector<WorktodoEntry>& left);
 
 // Which B1/B2 a queued entry actually runs at: the entry's own assigned
 // bounds (Pminus1=) whenever it has them, else whatever config.txt says
@@ -114,6 +173,7 @@ ResolvedBounds resolveBounds(const WorktodoEntry& entry, u64 configuredB1, u64 c
 
 // Self-test: round-trip parsing (bare entries, Pfactor=/Pminus1= assignments,
 // comments, blank lines, order), consumeWorktodoEntry correctness, malformed-
-// line and missing-file handling, and the no-trailing-newline-on-the-last-line
-// edge case. No GPU.
+// line and missing-file handling, the no-trailing-newline-on-the-last-line
+// edge case, the lock shared with AutoPrimeNet, the reported-runs record, and
+// deleting a finished job's save files. No GPU.
 int runWorktodoTests();
