@@ -163,13 +163,16 @@ FileLock::FileLock(const string& file, Options opt) : lockPath_(file + ".lck") {
 
 void FileLock::release() {
   if (!handle_) { return; }
-  // Delete with POSIX semantics first: the name goes at once even if another
-  // process -- an antivirus scanner, say -- has the file open. Delete-on-close
-  // alone would leave it "delete pending" until they close it, and an
-  // exclusive create meanwhile fails with access denied, which AutoPrimeNet
-  // treats as an error rather than as "busy". Best effort: delete-on-close
-  // still removes it when the handle closes.
-  struct { DWORD flags; } disposition = {0x1 | 0x2};   // FILE_DISPOSITION_FLAG_DELETE | _POSIX_SEMANTICS
+  // Turn the delete-on-close into a POSIX delete: the name then goes as the
+  // handle closes, even if another process -- an antivirus scanner, the search
+  // indexer -- still has the file open. A plain delete-on-close leaves it
+  // "delete pending" until they close it, and an exclusive create meanwhile
+  // fails with access denied, which AutoPrimeNet treats as an error rather
+  // than as "busy". ON_CLOSE is what makes this apply to the delete-on-close
+  // set at create; without it (1.9.10), that one still won at the close.
+  // Best effort: where there is no POSIX delete (FAT32, exFAT) the plain
+  // delete-on-close still removes the file, as it does after a crash.
+  struct { DWORD flags; } disposition = {0x1 | 0x2 | 0x8};   // FILE_DISPOSITION_FLAG_DELETE | _POSIX_SEMANTICS | _ON_CLOSE
   SetFileInformationByHandle(handle_, FILE_INFO_BY_HANDLE_CLASS(21),   // FileDispositionInfoEx
                              &disposition, sizeof(disposition));
   CloseHandle(handle_);

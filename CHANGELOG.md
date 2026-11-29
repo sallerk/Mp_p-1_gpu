@@ -4,9 +4,10 @@
 
 **A GPU kernel that fails to compile now ends the job with a `FAILED:` line
 instead of aborting the program, a resumed job no longer reports its finished
-runs again, and a finished job's save files are deleted.** No arithmetic
-changed: residues and `results.txt` lines are identical to 1.9.10's apart from
-the version.
+runs again, a finished job's save files are deleted, and a lock file this
+program lets go of is gone at once even while another program has it open.**
+No arithmetic changed: residues and `results.txt` lines are identical to
+1.9.10's apart from the version.
 
 ### a kernel that failed to compile aborted the program
 
@@ -80,13 +81,30 @@ its B1 or B2 raised from where it stopped; set `keep_save_files = 1` for
 that. Files that earlier versions left for exponents already finished stay
 until deleted by hand; nothing goes looking for them.
 
+### a released lock file could stay in AutoPrimeNet's way
+
+Letting go of `worktodo.txt.lck` or `results.txt.lck` was meant to remove the
+name at once, even while another program -- an antivirus scanner, the search
+indexer -- has the file open. Since 1.9.10 it did not: the name stayed
+"delete pending" until that program closed the file, and in the meantime an
+exclusive create fails with "access denied" instead of "file exists".
+AutoPrimeNet (2.0.1 and 2.0.2) treats that as an error -- it logs `Failed to
+open the ... lockfile` and gives up on the operation instead of waiting. This
+program, meeting its own lock in that state, retried for up to 5 s and then
+went on without the lock. Found by a test, not seen in a real run. Now the
+name goes as the lock is let go. Nothing else changed: however the program
+ends, Windows still removes its lock, and on a drive without POSIX deletes
+(FAT32, exFAT) the lock behaves as before.
+
 ### verified
 
-The full `--selftest` passes, with new checks of the reported-runs record and
-of which save files a finished job deletes (they ran on the final binary; the
-rest of the selftest on the build before it, which differed only in the
-wording of one message). Compiler warnings are unchanged from 1.9.10's. With
-the binary itself, against the released 1.9.10:
+The full `--selftest` passes, with new checks of the reported-runs record, of
+which save files a finished job deletes, and of a lock let go while another
+program has it open. The parts that need no GPU, these checks among them, ran
+on the final binary. The GPU part ran on an earlier build that differed in the
+wording of one message and in the lock fix; no GPU self-test takes a lock.
+Compiler warnings are unchanged from 1.9.10's. With the binary itself, against
+the released 1.9.10:
 
 - **Kernels that do not compile** (a tune-config option the driver rejects):
   1.9.10 aborted with `0xC0000409` and no message, both while choosing the
@@ -114,6 +132,12 @@ the binary itself, against the released 1.9.10:
 - **Results unchanged:** for P+1, P-1 and `method = both`, with and without an
   assignment ID, 1.9.10 and 1.9.11 wrote identical `results.txt` lines apart
   from version and timestamp, with the same stage-2 accumulators.
+- **A lock let go while another program has it open:** `--bounds` read the
+  queue under `worktodo.txt.lck` while a reader, opening it as an antivirus
+  scanner might, caught the file and kept it open; then AutoPrimeNet 2.0.2's
+  own lock call ran. In 20 runs each, it failed with `PermissionError` every
+  time against 1.9.10 and against 1.9.11 before the fix, and took the lock
+  every time against 1.9.11, with no lock file left behind.
 
 ## 1.9.10
 

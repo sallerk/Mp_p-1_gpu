@@ -27,6 +27,12 @@
 #include <share.h>
 #include <sys/stat.h>
 
+// For the lock self-test's third program (section T). Lean, as in FileLock.cpp:
+// common.h (via timeutil.h) says `using namespace std`, and the full windows.h
+// would see std::byte clash with its own byte.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 using namespace std;
 
 namespace {
@@ -1867,6 +1873,40 @@ int runWorktodoTests() {
           && untouched.size() == 1 && untouched[0].exponent == 0;
       result(shape && usable && failedClean,
              "T11 a consume hands back the entries still queued, as they now stand in the file");
+    }
+    { // T12
+      // A third program -- an antivirus scanner or the search indexer, say --
+      // has the .lck open as it is let go. (It can open it at all only by
+      // sharing everything: the holder has delete access.) The name must go
+      // at once anyway. A create against a name that is "delete pending" gets
+      // EACCES, not EEXIST, and AutoPrimeNet treats that as an error rather
+      // than as a lock that is busy. Needs POSIX delete, which NTFS has and
+      // FAT32 and exFAT do not.
+      DWORD fsFlags = 0;
+      if (!GetVolumeInformationA(nullptr, nullptr, 0, nullptr, nullptr, &fsFlags, nullptr, 0)
+          || !(fsFlags & FILE_SUPPORTS_POSIX_UNLINK_RENAME)) {
+        printf("     SKIP  T12 (this volume has no POSIX delete)\n");
+      } else {
+        HANDLE reader = INVALID_HANDLE_VALUE;
+        {
+          FileLock l(TEST_FILE, o);
+          if (l.held()) {
+            reader = CreateFileA(LCK.c_str(), GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+          }
+        }
+        const int afterRelease = foreignCreate();
+        const bool opened = reader != INVALID_HANDLE_VALUE;
+        if (opened) { CloseHandle(reader); }
+        filesystem::remove(LCK);
+        result(opened && afterRelease == 0,
+               "T12 a third program holding the .lck open as it is let go does not keep others out");
+        if (!opened || afterRelease != 0) {
+          printf("           (reader %s; another program's exclusive create then got errno %d)\n",
+                 opened ? "opened it" : "could not open it", afterRelease);
+        }
+      }
     }
     filesystem::remove(LCK);
   }
