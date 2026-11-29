@@ -17,8 +17,8 @@ there's no DLL for it either.
 > `x^(j^2)` values every accumulator multiply is taken against. It used to be
 > built with one exponentiation per entry, about `2*log2(j)` multiplies each;
 > it is now a second-difference chain costing one multiply per unit of `j`
-> regardless of how many entries are kept. Nothing about the result changes --
-> the accumulator comes out bit for bit identical -- it is purely the setup
+> regardless of how many entries are kept. Nothing about the result changes —
+> the accumulator comes out bit for bit identical — it is purely the setup
 > that got cheaper. The win scales with how large the table is, so it is
 > biggest exactly where the table is biggest: 27% off stage 2 at a 7-digit
 > exponent with 2160 buffers, a few percent at a GIMPS-wavefront exponent
@@ -26,11 +26,12 @@ there's no DLL for it either.
 >
 > That reaches the end of a run: the final gcd needs the stage-2 accumulator,
 > so stage 1, stage 2 and the final gcd run in series, and a second saved in
-> stage 2 is a second saved overall. The stage-1 gcd runs alongside stage 2 --
-> that is what the overlap covers, not stage 2 itself. As of 1.7 it no longer
-> covers all of it: stage 2 is now short enough that the stage-1 gcd outlasts
-> it and overlaps the final gcd, and the two compete for the same worker
-> threads. See CHANGELOG.md.
+> stage 2 is a second saved overall. The stage-1 gcd runs alongside stage 2 —
+> that is what the overlap covers, not stage 2 itself. In 1.7 stage 2 became
+> short enough that the stage-1 gcd outlasted it and competed with the final
+> gcd for the same worker threads. Since 1.8 the gcd is GMP's, single-threaded
+> and about 12 s at M82589933, so it ends well inside stage 2 again. See
+> CHANGELOG.md.
 >
 > Carried over from 1.6, which fixed a real correctness bug in
 > checkpoint/resume: if you have ever resumed a stage-1 run under 1.5 or
@@ -50,7 +51,7 @@ it anywhere, and run it. There is nothing to install:
   statically into the exe, not a separate DLL or runtime dependency
 - no CUDA, no Python
 
-The only requirement is a GPU driver with OpenCL support, which the AMD, nVidia
+The only requirement is a GPU driver with OpenCL support, which the AMD, NVIDIA
 and Intel desktop drivers all install by default. 64-bit Windows; the binary
 targets the baseline instruction set, so any x64 CPU will run it.
 
@@ -62,8 +63,9 @@ about a minute.
 ## Build from source (optional)
 
 1. Install Visual Studio 2019 or 2022 with the **Desktop development with C++**
-   workload. This includes a copy of [vcpkg](https://github.com/microsoft/vcpkg)
-   already — nothing extra to install for step 2.
+   workload. Visual Studio 2022 17.6 and later include a copy of
+   [vcpkg](https://github.com/microsoft/vcpkg) — nothing extra to install for
+   step 2.
 2. Install GMP, once:
    ```
    "%VCPKG_ROOT%\vcpkg.exe" install gmp:x64-windows-static
@@ -71,8 +73,8 @@ about a minute.
    (`VCPKG_ROOT` is set automatically by Visual Studio's build environment,
    which `build.bat` also uses — run this from a "Developer Command Prompt for
    VS", or just try `build.bat` first: it prints this exact command, with the
-   real path filled in, if GMP isn't found. If you have an older Visual
-   Studio without a bundled vcpkg, clone
+   real path filled in, if GMP isn't found. With Visual Studio 2019 or an
+   older 2022, which have no bundled vcpkg, clone
    [vcpkg](https://github.com/microsoft/vcpkg) yourself, run
    `bootstrap-vcpkg.bat`, then the `install` line above, and either set
    `VCPKG_ROOT` to that folder or place it at `Mp_p-1_gpu\vcpkg`.)
@@ -125,9 +127,9 @@ touch:
 | `factored_to` | trial-factoring depth already done, in bits. `auto` (default) is a flat 75; it cannot be 0, which the bounds model would read as "never trial factored" |
 | `b1`, `b2` | `auto`, or explicit bounds |
 | `stages` | `auto`, `both`, or `1` for stage 1 only |
-| `method` | `pm1` (default), `pp1`, or `both` |
+| `method` | `pm1`, `pp1`, or `both` (P+1 first, then P-1). The shipped config.txt sets `both`; the compiled-in value, used only when the key is absent, is `pm1` |
 | `pp1_runs` | comma-separated P+1 run numbers, default `1,2,3`. Only 1, 2 and 3 exist: start `2/7`, `6/5`, and a random pair. A `Pplus1=` line's `nth_run` is capped the same way |
-| `bias` | what a factor is worth to you, in units of one PRP test. The same coefficient as PrimeNet's `tests_saved`; **a `Pfactor=` line's own `tests_saved` overrides this** for that entry (0 means "P-1 already done" and is treated as absent). The default 2.0 matches a first-time test, 1.0 a double-check |
+| `bias` | what a factor is worth to you, in units of one PRP test. The same coefficient as PrimeNet's `tests_saved`; **a `Pfactor=` line's own `tests_saved` overrides this** for that entry (0 means "P-1 already done" and is treated as absent). 2.0 matches a first-time test and 1.0 a double-check. The shipped config.txt sets 2.0; the compiled-in value, used only when the key is absent, is 1.0 |
 | `bounds_tolerance` | how much extra work to accept for a better chance |
 | `gcd_threads` | CPU threads for the gcd phase — no longer consulted by the default gcd (GMP's `mpz_gcd`, single-threaded, since 1.8); still respected by this program's own `gcdHalf` implementation, kept as the reversion path |
 | `user`, `computer` | written into `results.txt` as `"user"`/`"computer"`, the same fields Prime95 writes, so a manual upload is credited correctly. `username`/`computer_name` are accepted as aliases. Omitted from the line when unset |
@@ -139,8 +141,9 @@ touch:
 
 As of 1.4, exponents no longer live in `config.txt` — they live in
 `worktodo.txt` (or whatever `worktodo_file` points at), one per line,
-processed top to bottom. `#` starts a comment, blank lines are ignored, same
-as `config.txt`.
+processed top to bottom. A line starting with `#` is a comment and blank lines
+are ignored. Unlike in `config.txt`, a `#` after an entry does not start a
+comment: the line is refused as malformed.
 
 **The shipped `worktodo.txt` is empty**, so a fetcher can write straight into
 it and so nothing has to be deleted before the first run. The reference that
@@ -185,12 +188,9 @@ structure — `2/7` is not a better label for the same work, it is better work.
 Prime95 accepts `nth_run` above 3, each drawing another random pair; this
 program refuses them. Its random start is *derived* from `(exponent, run)` so
 that a resumed run recomputes it, which also means run 4 would be no more
-independent of run 3 than a second roll of a fixed die.
-
-For a random start the pair is derived from the exponent and the run number
-rather than drawn from a clock, so a resumed run recomputes the start it was
-already using. Prime95 draws it with `rand()` and has to store the pair in its
-save file to survive a restart.
+independent of run 3 than a second roll of a fixed die. Prime95 instead draws
+the pair with `rand()`, and has to store it in its save file to survive a
+restart.
 
 A line can also be a `Pfactor=`, `Pminus1=` or `Pplus1=` assignment — the shape
 [AutoPrimeNet](https://github.com/tdulcet/AutoPrimeNet) (the maintained
@@ -201,17 +201,17 @@ assignments as these lines and uploading new `results.txt` lines, so the two
 tools share a queue without this program needing to know PrimeNet exists.
 Such a line carries its own `k,b,n,c` (validated as a Mersenne number — `k=1,
 b=2, c=-1` — anything else is a hard error, since this program factors
-nothing else) and, for `Pminus1=`, its own `B1`/`B2`:
+nothing else) and, for `Pminus1=` and `Pplus1=`, its own `B1`/`B2`:
 
 ```
 Pminus1=1,2,86243,-1,50000,3000000
 ```
 
 That B1/B2 is used as-is whenever present. A `Pfactor=` line or a bare
-exponent has none to honor, and falls back to `config.txt`'s own `b1`/`b2`
+exponent has none to honour, and falls back to `config.txt`'s own `b1`/`b2`
 (auto by default) exactly as before. Either way, the entry's exponent,
-trial-factoring depth (`Pfactor=`'s `how_far_factored` or `Pminus1=`/
-`Pplus1=`'s `sieve_depth`, when present — it wins over `factored_to` in
+trial-factoring depth (`Pfactor=`'s and `Pplus1=`'s `how_far_factored`, or
+`Pminus1=`'s `sieve_depth`, when present — it wins over `factored_to` in
 config.txt, explicit or not, because it is per-exponent where the config
 value is one number for the whole queue), assignment ID, and known factors
 are always taken from the line.
@@ -223,8 +223,8 @@ The full field layout of each shape, optional parts in brackets:
 
 ```
 [aid,]1,2,<exponent>,-1,<how_far_factored>,<tests_saved>[,"<known_factors>"]
-[aid,]1,2,<exponent>,-1,<B1>,<B2>[,<sieve_depth>[,<B2_start>[,"<known_factors>"]]]
-[aid,]1,2,<exponent>,-1,<B1>,<B2>,<nth_run>[,<how_far_factored>[,"<known_factors>"]]
+[aid,]1,2,<exponent>,-1,<B1>,<B2>[,<sieve_depth>[,<B2_start>]][,"<known_factors>"]
+[aid,]1,2,<exponent>,-1,<B1>,<B2>,<nth_run>[,<how_far_factored>][,"<known_factors>"]
 ```
 
 for `Pfactor=`, `Pminus1=` and `Pplus1=` respectively. **The assignment ID
@@ -267,9 +267,9 @@ share (mfaktc, mfakto, CUDALucas, AutoPrimeNet): before it reads or changes
 `worktodo.txt`, or appends to `results.txt`, it creates `worktodo.txt.lck` or
 `results.txt.lck`, and while another program's lock file exists it waits.
 AutoPrimeNet takes the same locks whenever it edits the queue or reads the
-results. Tested with AutoPrimeNet 2.0.1. Before 1.9.10 the two could collide:
-removing a finished job's line rewrote `worktodo.txt`, and an assignment
-AutoPrimeNet appended at that moment was lost.
+results. Tested with AutoPrimeNet 2.0.1 and 2.0.2. Before 1.9.10 the two could
+collide: removing a finished job's line rewrote `worktodo.txt`, and an
+assignment AutoPrimeNet appended at that moment was lost.
 
 What you may see:
 
@@ -338,8 +338,12 @@ stage-1-only result. Stage 2's B1 floor of 105 does not apply, since no stage 2
 follows: `Pminus1=1,2,4444091,-1,10,0` is a small job rather than an
 impossible one.
 
-`Pplus1=` cannot drop the field, because `nth_run` sits after it positionally —
-write `B2 = 0` there instead.
+The reverse does not hold: `stages = 1` (or `stage2 = no`) in `config.txt`
+still drops the stage 2 of a line whose `B2` is above its `B1`, and the result
+reports `b1` alone.
+
+`Pplus1=` needs the `B2` field too, and `nth_run` follows it — write `B2 = 0`
+there for stage 1 alone.
 
 Two fields on that line are checked rather than taken on trust, because both
 end up in `results.txt` as claims about M_p:
@@ -348,12 +352,12 @@ end up in `results.txt` as claims about M_p:
   `"known_factors"` list is verified with `2^p == 1 (mod f)` before the line
   is accepted. A typo'd or mismatched factor is a hard error naming the
   factor, not a line quietly echoed on to PrimeNet as fact.
-- **An assigned `B1` must be at least 105.** A `Pminus1=` line always asks
-  for a stage 2, and the smallest pairing shape (`D=210, w=1`) cannot walk
-  primes at or below `w*D/2`. Below that the job is impossible rather than
-  merely small, so the line is refused as it is read instead of throwing once
-  stage 1 has already run to completion. The same floor applies to an
-  explicit `b1` in `config.txt` whenever a stage 2 is going to run.
+- **An assigned `B1` must be at least 105 when `B2` is above it.** Such a
+  line asks for a stage 2, and the smallest pairing shape (`D=210, w=1`)
+  cannot walk primes at or below `w*D/2`. Below that the job is impossible
+  rather than merely small, so the line is refused as it is read instead of
+  throwing once stage 1 has already run to completion. The same floor applies
+  to an explicit `b1` in `config.txt` whenever a stage 2 is going to run.
 
 A known factor that the run rediscovers — and it will rediscover it every
 time, since a listed factor's `k` is B1-smooth by construction — is reported
@@ -384,21 +388,22 @@ needed. What "finished" means, and what happens otherwise:
 
 `--bounds` and `--tune` read the queue's first entry (without consuming it)
 to know which exponent to scope themselves to, the same role `config.txt`'s
-`exponent` key used to play. They apply that entry's own settings too — its
-bounds, trial-factoring depth and `tests_saved` — so what they report is the
-job that would actually run, not the same exponent under `config.txt`'s
-values. With `b1`/`b2` pinned, `--bounds` says so and skips the tolerance
-sweep, which cannot mean anything when there is only one candidate.
+`exponent` key used to play. They apply that entry's own bounds,
+trial-factoring depth and `tests_saved` too, so they report on the job's own
+values rather than the same exponent under `config.txt`'s. The line's method
+and `nth_run` are not applied. With `b1`/`b2` pinned, `--bounds` says so and
+skips the tolerance sweep, which cannot mean anything when there is only one
+candidate.
 
 ## Command line
 
 | | |
 |---|---|
-| *(no arguments)* | run the job in `config.txt` |
-| `--config <file>` | use a different job file |
+| *(no arguments)* | work through `worktodo.txt` with `config.txt`'s settings |
+| `--config <file>` | use a different settings file in place of `config.txt` |
 | `--bounds` | show the B1/B2 trade-off for your exponent |
 | `--tune[=opts]` | measure FFT shapes and kernel options for your GPU, targeting the worktodo exponent (see [Tuning](#tuning)) |
-| `--bench` | time every FFT that can hold an exponent |
+| `--bench` | time the FFTs that can hold an exponent (`-E`, default 86599237), from the smallest up to 2.1x its size (`-slack`) |
 | `--list-devices` | list OpenCL GPUs |
 | `--selftest[=which]` | run self-checks |
 | `-d <n>` | use GPU *n* |
@@ -455,9 +460,10 @@ the numbers actually came from. Options for arithmetic the chosen transform
 does not contain are not searched at all, which is why tuning a small exponent
 takes fewer steps than a wavefront one.
 
-It also sizes its own measurements. `quick=` is an iteration count, and the
-right number of iterations depends entirely on the transform — 400 of them is
-three seconds on a 7.5M-word FFT and twenty milliseconds on a 262144-word one.
+It also sizes its own measurements. `quick=` (1–10) picks an iteration count,
+and the right number of iterations depends entirely on the transform — 400 of
+them is three seconds on a 7.5M-word FFT and twenty milliseconds on a
+262144-word one.
 `--tune` probes the chosen shape and uses the shortest run whose timed window
 still clears 1.5 seconds, so a `quick=` you pass is treated as a ceiling on
 speed: it can ask for more accuracy, never less.
@@ -490,9 +496,10 @@ rather than a failure.
 
 ### Picking the transform
 
-With `fft = auto` (the default), a run ranks candidates from `tune.txt`, drops
-any that cannot hold the exponent or that are more than twice the smallest
-usable size, and verifies them in order against a correctness check.
+With `fft = auto` (the default), a run ranks candidates from `tune.txt`, skips
+any that cannot hold the exponent, moves any more than twice the smallest
+usable size to the back of the list, and verifies them in order against a
+correctness check.
 
 It does not stop at the first one that passes: it times two or three candidates
 and takes the fastest. Shapes that all pass the correctness check have measured
@@ -510,11 +517,11 @@ Untuned candidates are ordered by **precision headroom**: smallest transform
 first, and within one size, the cheapest arithmetic whose bits-per-word ceiling
 still clears the exponent. That is an ordering, not a decision — FP64 is the
 one family it ranks wrongly on this hardware (lowest ceiling, but 4.3x slower
-than the NTTs here), and it loses on the measurement instead. Every family here buys precision with speed, so the
-tightest fit is the one to try first, and one variant of every shape is tried
-before any shape gets a second (the `:101` and `:202` of a shape measure within
-0.2% of each other). Entries from `tune.txt` keep their measured order and are
-tried ahead of all of it.
+than the NTTs here), and it loses on the measurement instead. Every family here
+buys precision with speed, so the tightest fit is the one to try first, and one
+variant of every shape is tried before any shape gets a second (the `:101` and
+`:202` of a shape measure within 0.2% of each other). Entries from `tune.txt`
+keep their measured order and are tried ahead of all of it.
 
 A caveat on precision. Compiling a candidate's kernels leaves the GPU idle long
 enough to drop to idle clocks, so until 1.9.9 each candidate was timed while the
@@ -544,7 +551,7 @@ follows, three without:
 ```
 [1/5 exponent CPU]   building the stage-1 exponent E
 [2/5 stage 1 GPU]    the squaring ladder
-[3/5 gcd CPU]        gcd(x-1, M_p)      GPU idle here; this is normal
+[3/5 gcd CPU]        gcd(x-1, M_p)      P-1: runs alongside stage 2
 [4/5 stage 2 GPU]    the pairing walk
 [5/5 gcd CPU]        gcd(acc, M_p)
 ```
@@ -552,16 +559,8 @@ follows, three without:
 Progress lines rewrite in place on a terminal, and are written once a minute
 when redirected to a file.
 
-The gcd phases report a percentage that jumps straight from 0% to roughly
-**62%**, then fills in the rest more smoothly. That is not a stall: the
-half-GCD halves its operand's bit length each pass, and each halving costs
-roughly half of what the one before it did, so the percentage is weighted by
-work (`1 - (bits left / bits start)^1.39`, the exponent measured from the
-algorithm's own cost curve), not by bits. The very first pass -- on the
-full-size operand, the single most expensive step in the whole gcd -- reports
-no progress at all while it runs, then lands on `1 - 0.5^1.39 ≈ 61.8%` the
-instant it finishes. This is expected on every gcd, stage 1 or stage 2, P-1 or
-P+1 -- they all share the same `gcdWithProgress` reporting.
+The gcd phases show no percentage. Since 1.8 each is a single call to GMP's
+`mpz_gcd`, which reports no progress; at M82589933 it takes about 12 s.
 
 ## Results
 
@@ -570,9 +569,9 @@ P+1 -- they all share the same `gcdWithProgress` reporting.
 
 ```json
 {"status":"F", "exponent":81679223, "worktype":"P-1", "factors":["..."],
- "b1":2000000, "b2":60000000, "d":2310, "fft-length":5242880,
- "program":{"name":"Mp_p-1_gpu", "version":"1.9.4"},
- "timestamp":"2026-07-28 17:29:54", "known-factors":["..."],
+ "b1":2000000, "b2":60000000, "d":2310, "stage2-fft-length":5242880,
+ "fft-length":5242880, "program":{"name":"Mp_p-1_gpu", "version":"1.9.11"},
+ "timestamp":"2026-11-28 17:29:54", "known-factors":["..."],
  "user":"...", "computer":"...", "aid":"..."}
 ```
 
@@ -581,19 +580,19 @@ and a P+1 line, which carries `start` as well:
 ```json
 {"status":"NF", "exponent":185640139, "worktype":"P+1", "b1":2400000,
  "b2":450000000, "start":"2/7", "fft-length":10485760,
- "program":{"name":"Mp_p-1_gpu", "version":"1.9.4"},
- "timestamp":"2026-06-28 18:28:29", "user":"...", "computer":"..."}
+ "program":{"name":"Mp_p-1_gpu", "version":"1.9.11"},
+ "timestamp":"2026-11-28 18:28:29", "user":"...", "computer":"..."}
 ```
 
 A P-1 line whose stage 2 ran also carries `d`, the pairing modulus stage 2
-walked:
+walked, and `stage2-fft-length` (below). This one is from a test run with no
+`user` or `computer` set, so it has neither field:
 
 ```json
-{"status":"NF", "exponent":461051111, "worktype":"P-1", "b1":3184000,
- "b2":1798492410, "d":4290, "fft-length":26214400,
- "program":{"name":"Mp_p-1_gpu", "version":"1.9.4"},
- "timestamp":"2025-02-27 22:29:00", "user":"...", "computer":"...",
- "aid":"..."}
+{"status":"NF", "exponent":1000003, "worktype":"P-1", "b1":20000,
+ "b2":400000, "d":2310, "stage2-fft-length":262144, "fft-length":262144,
+ "program":{"name":"Mp_p-1_gpu", "version":"1.9.11"},
+ "timestamp":"2026-11-28 20:42:32", "aid":"..."}
 ```
 
 `b2` and `d` appear together, on the same rule Prime95 uses: for a no-factor
@@ -607,10 +606,10 @@ gcd is CPU-only, so it runs on a background thread while stage 2 walks on the
 GPU; the moment it reports a factor that is not already known, **stage 2 stops**
 rather than finishing a walk whose result is about to be thrown away. Prime95
 reaches the same place by a different route — its stage-1 GCD jumps straight
-past the entire stage-2 body, and running stage 2 anyway is an opt-in `Stage1GCD`
-INI setting. Measured on M24000577 at B1=300000, B2=9000000, with the factor
-13504596665207 landing in stage 1: **2m59s before, 3.7s after**, the walk
-abandoned at 0.5%.
+past the entire stage-2 body, and running stage 2 anyway is an opt-in
+`Stage1GCD` INI setting. Measured on M24000577 at B1=300000, B2=9000000, with
+the factor 13504596665207 landing in stage 1: **2m59s before, 3.7s after**, the
+walk abandoned at 0.5%.
 
 The abort is gated on the *known-factor* filter, not on the raw gcd. A
 rediscovered known factor is dropped and the job carries on into stage 2 — that
@@ -627,23 +626,24 @@ identical operation on an identically sized operand.
 
 Prime95's two differ because its stage 2 is a different algorithm. From 30.8 it
 multiplies polynomials, and its stage-2 transform is measurably *longer* than
-its stage-1 one -- 25*2^20 to 30*2^20 on M461051111, 189*2^18 to 216*2^18 on
-M849153401. A longer transform costs time, so something forces it: polymult
-sums many coefficient products into each output and needs the round-off
-headroom that fewer bits per word buys. Montgomery pairing does not.
+its stage-1 one — `25*2^20` to `30*2^20` on M461051111, `189*2^18` to
+`216*2^18` on M849153401. A longer transform costs time, so something forces
+it: polymult sums many coefficient products into each output and needs the
+round-off headroom that fewer bits per word buys. Montgomery pairing does not.
 
 `poly1-size` and `poly2-size` stay absent. Both sit inside Prime95's
 `stage2_type == PM1_STAGE2_POLYMULT` branch and size polynomials this program
-never builds, so any value would be invented -- which a length stage 2
-genuinely runs at is not. Prime95 writes none of the three for P+1, and neither
-does this.
+never builds, so any value would be invented; `stage2-fft-length`, by
+contrast, is a length stage 2 genuinely runs at. Prime95 writes none of the
+three for P+1, and neither does this.
 
 `status` is `F` (factor), `NF` (no factor), or `C` (a divisor that could not be
-split into primes — recorded for you, not submittable). One line per job, with
-both bounds when stage 2 ran. `known-factors` sits between `timestamp` and
-`user`, and `aid` last of all, following Prime95. Both appear only when the
-job came from a `Pfactor=`/`Pminus1=` worktodo entry that carried them (see
-**worktodo.txt**, above) — present or absent the same way `user`/`computer`
+split into primes — recorded for you, not submittable). One line per P-1 job
+and per P+1 run, with both bounds when stage 2 ran. `known-factors` sits
+between `timestamp` and `user`, and `aid` last of all, following Prime95. Both
+appear only when the job came from a `Pfactor=`, `Pminus1=` or `Pplus1=`
+worktodo entry that carried them (see **worktodo.txt**, above) — present or
+absent the same way `user`/`computer`
 already are, and using the same JSON keys Prime95's own submission does, so
 AutoPrimeNet's upload step can match the line back to its assignment.
 
@@ -674,7 +674,7 @@ see the trade-off and what `bounds_tolerance` buys:
 ```
 tolerance   bounds                P(factor)   work (PRP=1)
 0.00        B1=0.20M B2=6M           2.363%      0.022
-0.05        B1=2.00M B2=60M          5.059%      0.100   <-- default
+0.05        B1=2.00M B2=60M          5.059%      0.100   <-- configured
 0.20        B1=4.00M B2=240M         6.720%      0.273
 ```
 
@@ -827,7 +827,7 @@ it is candidates per prime that matters, not block size. And it flattens fast:
 and it is not reachable, because plenty of primes have no prime partner to
 pair with at any window.
 
-**On PrMers' "V-trace"/"Pair95".** [PrMers](https://github.com/cherubrock-seb/PrMers)
+**On PrMers's "V-trace"/"Pair95".** [PrMers](https://github.com/cherubrock-seb/PrMers)
 runs a different-looking stage 2, built on the Lucas trace `V_n = H^n + H^-n`,
 where `V_(kD) - V_j` covers `kD-j` and `kD+j` in one scalar. Pair95 extends it
 with irregular offsets `unit`, `unit+D`, `unit+3D`, `unit+7D`, … This was
@@ -840,8 +840,10 @@ scoped for 1.7 and deliberately not ported, for reasons worth recording:
   block rather than one-sided.
 - **A real port would cost more than it saves.** V-trace for P-1 needs
   `V_1 = x + x^-1 mod M_p`, and that inverse is an extended gcd on a p-bit
-  number. The plain gcd already runs for minutes at a wavefront exponent; the
-  extended one would exceed the whole of the stage 2 it was meant to speed up.
+  number. In 1.7, when this was weighed, the plain gcd ran for minutes at a
+  wavefront exponent, and the extended one would have exceeded the whole of
+  the stage 2 it was meant to speed up. Since 1.8 the plain gcd is GMP's and
+  takes seconds, so this point is weaker now than when it was written.
   P+1's stage 2 here is already a Lucas-trace walk, because P+1's group
   element is *only* ever available as a trace — there the inverse is free, and
   the same construction is the natural one.
@@ -850,14 +852,14 @@ What did carry over is the part that has nothing to do with pairing: a linear
 index lets the baby table be built by a recurrence instead of an
 exponentiation per entry. `x^(j^2)` is quadratic in `j`, so it needs a second
 difference rather than a first, but it works the same way and needs no
-inverse — which is what 1.7 does, and where its speedup comes from.
+inverse — which is what 1.7 does, and where its stage-2 speedup comes from.
 
 ## Stage-2 memory, and the largest exponent that fits
 
 `stage2()` allocates `J + 9` full-residue buffers: the `T_j` table
 (`J = phi(D)*w/2`), six scratch (`x`, `acc`, `A`, `S`, `C`, `diff`), and three
 more, transient, for the table-building chain. One residue is
-`8 * fft_words` bytes. **Nothing in it is sized by B1 or B2** -- a longer walk
+`8 * fft_words` bytes. **Nothing in it is sized by B1 or B2** — a longer walk
 changes the multiply count, not the allocation. Measured at a fixed exponent,
 FFT and shape, B2 = 2M against B2 = 80M (40x the primes): 701 MB against
 711 MB, which is sampling noise.
@@ -866,8 +868,9 @@ B1 does bound the *shape*, and only downward: `chooseStage2Shape` rejects any
 `(D, w)` with `w*D/2 > B1`, since every prime in `(B1, B2]` has to exceed the
 window half-width. At B1 = 200 the only shape left is the floor; by B1 = 1000
 the constraint stops binding and the memory budget takes over. Below B1 = 105
-even the floor violates it and stage 2 throws -- not reachable with any
-auto-chosen bound, but worth knowing if you pin a tiny `b1` by hand.
+even the floor violates it, so such a job is refused before stage 1 starts —
+not reachable with any auto-chosen bound, but worth knowing if you pin a tiny
+`b1` by hand.
 
 That floor is `D=210 w=1`, 24 buffers: `pickStage2Shape` falls back to it when
 nothing fits the budget, so it is also the point at which stage 2 stops being
@@ -910,7 +913,7 @@ Four things this table is not:
   24 costs roughly a quarter of stage-2 throughput. Pin `stage2_d` /
   `stage2_w` if you want the floor deliberately.
 - **There is no graceful degradation past it.** When even 24 buffers exceed the
-  budget, `pickStage2Shape` still returns `D=210 w=1` -- there is no "stage 2
+  budget, `pickStage2Shape` still returns `D=210 w=1` — there is no "stage 2
   declined, not enough memory" path, so the allocation simply fails.
 - **Verification can bite before memory does.** At 16,777,216 words on this
   card only `1:1K:8:1K:202` passed its correctness check; the seven other shapes
@@ -939,14 +942,14 @@ one that never stopped.
 `--selftest=results` is worth singling out. It checks the exact field set and
 field **order** of every line `results.txt` can hold, against Prime95's, and
 asserts that `security-code`, `poly1-size`, `poly2-size`, `build`, `port` and
-`seed` never appear. That list is not hypothetical -- the output once wrote
+`seed` never appear. That list is not hypothetical — the output once wrote
 `seed` where Prime95 writes `start`, caught by reading Prime95's source rather
 than by running anything, which is why the check exists.
 
 It also checks agreement *between* fields, not just their presence:
 `stage2-fft-length` must equal `fft-length`, and must be absent from
 stage-1-only lines and from P+1 altogether. The equality holds because one FFT
-is chosen per job and both stages share it -- a property of how the job is
+is chosen per job and both stages share it — a property of how the job is
 built, not something the writer enforces. If a future stage 2 ever picks its
 own transform, that check fires and the writer has to be told where to read
 the real length instead of reusing the job's.
@@ -961,36 +964,38 @@ the real length instead of reusing the job's.
   see **worktodo.txt** and **Results**, above — so running AutoPrimeNet
   alongside this program as a separate process covers the fetch/submit half.
   Without it, results are written for you to upload manually, same as always.
-- **`Pminus1=`'s `B2_start` is parsed but not honored** (see **worktodo.txt**,
+- **`Pminus1=`'s `B2_start` is parsed but not honoured** (see **worktodo.txt**,
   above) — a job carrying one prints a warning and walks the full `(B1,B2]`
   range rather than only the uncovered part.
 - **The gcd phase can no longer be interrupted once started, only before.**
   Since 1.8 it runs through GMP's `mpz_gcd`, which has no progress callback
   (the previous implementation's Ctrl-C support relied on one). Ctrl-C is
-  still honored right up to the moment the call starts; the window this
-  narrows is small in practice — GMP's own worst case at real production
-  scale measured ~12s, against the previous implementation's ~140s.
-- **Minimum exponent is 786613.** Every FFT shape needs at least 3 bits/word
-  (`FFTShape::minBpw()`); the smallest shape in the catalog is 256x256x2
-  (262144 words), so nothing below this exponent has any usable shape at
-  all — `--bounds`, `--tune`, and a real run all just fail with "no FFT fits
-  this exponent".
+  still honoured right up to the moment the call starts, and the call itself
+  is short: about 12 s at M82589933, where the previous implementation took
+  about 140 s.
+- **Minimum exponent is 786433.** Every FFT shape needs at least 3 bits/word
+  (`FFTShape::minBpw()`); the smallest shape in the catalogue is `256:2:256`
+  (262144 words), so nothing below 3 × 262144 = 786432 has any usable shape
+  at all. `--bounds` stops with "no FFT fits this exponent", and a run ends
+  with `FAILED: no usable FFT config`.
 - **Maximum exponent is 4294967295.** Exponents are held in a `u32`
   (`WorktodoEntry::exponent`, `Config::exponent`), so anything larger cannot
   be represented at all. The worktodo parser refuses such a line with the
   exponent quoted back; before 1.9 it wrapped silently and ran a different
-  exponent, and 1.9 fixed only the `Pfactor=`/`Pminus1=` path -- a bare
+  exponent, and 1.9 fixed only the `Pfactor=`/`Pminus1=` path — a bare
   exponent still wrapped until 1.9.1. Both shapes are covered by the
-  refusal tests now. In practice the transform catalog runs out well
+  refusal tests now. In practice the transform catalogue runs out well
   before the type does.
 - **The exponent must be prime.** `M_p = 2^p - 1` is only a GIMPS candidate
   for prime `p`, and for composite `p` every `d | p` gives an algebraic
-  factor `2^d - 1` -- so a run against a mistyped composite exponent can
+  factor `2^d - 1` — so a run against a mistyped composite exponent can
   "find" a factor and report it as though it were a discovery. Enforced at
   the parser since 1.9.1; before that nothing checked it, despite
   config.txt having always said so.
-- **P+1 is a secondary mode.** Its yield per unit work is well below P-1's, so
-  P-1 is the default; run it in earnest only once P-1 has been tried.
+- **P+1 is a secondary mode.** Its yield per unit work is well below P-1's.
+  `pm1` is the compiled-in `method`, but the shipped config.txt sets `both`,
+  which runs P+1 before P-1 on every bare exponent and `Pfactor=` line; set
+  `method = pm1` for P-1 alone.
 - **`method = both` does not stop early across methods.** Finding a factor in
   P+1 skips that method's own remaining runs and its stage 2 (a factor
   already in hand makes more searching wasted work) — but P-1 still runs
@@ -1007,9 +1012,9 @@ the real length instead of reusing the job's.
   same bounds skips straight to the gcd, as long as the file is kept (see
   Save files of finished jobs, above). The checkpoint format has room for
   true extension later.
-- **Bound selection ignores work already done.** Raising B2 on a finished stage 2
-  is cheap for P-1 (not yet for P+1, per above), but `auto` still picks bounds
-  as though nothing had been computed yet either way. Set `b1` and `b2`
+- **Bound selection ignores work already done.** Raising B2 on a finished
+  stage 2 is cheap for P-1 (not yet for P+1, per above), but `auto` still picks
+  bounds as though nothing had been computed yet either way. Set `b1` and `b2`
   explicitly if you are deliberately working an exponent upwards.
 - Not a drop-in replacement for gpuowl: this does factoring only, no PRP or LL.
 

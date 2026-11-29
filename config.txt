@@ -33,7 +33,7 @@ computer =
 
 # ---------------------------------------------------------------------------
 #  WHICH METHOD(S) TO RUN.
-#    pm1    (default) P-1 only.
+#    pm1    P-1 only -- the value COMPILED IN, used when the key is absent.
 #    pp1    P+1 only. Finds factors P-1 cannot, and vice versa, but at lower
 #           yield per unit of GPU time -- a secondary mode, not a replacement.
 #    both   P+1 first (cheaper per bound and less likely to succeed), then P-1.
@@ -49,8 +49,9 @@ computer =
 #
 #  P+1 has its own B1 and B2 model now (`b1`/`b2` below apply to BOTH methods,
 #  each optimising its own bounds against the same exponent/bias/tolerance --
-#  they are not forced to the same B1 or B2). Still shares P-1's `stage2_d`/
-#  `stage2_w` pairing SHAPE, a GPU-memory budget decision, not a cost-model gap.
+#  they are not forced to the same B1 or B2). It still shares P-1's
+#  `stage2_d`/`stage2_w` pairing SHAPE, a GPU-memory budget decision, not a
+#  cost-model gap.
 #
 #  P+1 needs a starting point; whether a given one finds a factor depends on q
 #  in a way that cannot be known in advance (roughly half of starts degenerate
@@ -65,8 +66,10 @@ method = both
 #  P-1 finds a factor q = 2kp+1 whenever k is B1-smooth, i.e. every prime power
 #  dividing k is at most B1. Cost is about 1.442 * B1 squarings.
 #
-#  "auto" picks the B1 that minimises expected total work, using Dickman's rho
-#  to weigh the chance of success against the cost. It needs factored_to below.
+#  "auto" picks B1 by expected total work, using Dickman's rho to weigh the
+#  chance of success against the cost; bounds_tolerance below sets how far
+#  above the cheapest it may go for a better chance. It needs factored_to
+#  below.
 #
 #  SUPERSEDED BY THE WORKTODO LINE. A Pfactor=/Pminus1=/Pplus1= entry that
 #  carries its own value for this wins for that entry; the setting here is
@@ -77,20 +80,21 @@ method = both
 #  them twice is waste. Setting `stages = 1` therefore raises the B1 that auto
 #  chooses; that is the model working, not a bug.
 #
-#  Raising b1 later does not throw away the earlier run: see `extend` below.
+#  Raising b1 later does not throw away an earlier P-1 run: see `extend` below.
 # ---------------------------------------------------------------------------
 b1 = auto
 
 # B2, the stage-2 bound. 'auto' lets the model pick it alongside B1; expect
-# something like 30x B1. Ignored (and rejected as a contradiction) if stages = 1
-# (see WHICH STAGES TO RUN, below).
+# something like 30x B1. Unused if stages = 1 (see WHICH STAGES TO RUN, below),
+# and an explicit value is then rejected as a contradiction.
 #
 # SUPERSEDED BY THE WORKTODO LINE: a Pminus1=/Pplus1= entry carries its own
 # B1/B2 and wins for that entry. B2 <= B1 there means stage 1 alone, whatever
 # `stages` says here.
 #
-# Raising b2 after a stage 2 has finished walks only the new range, so working an
-# exponent upwards in steps costs the same as going straight to the final bound.
+# For P-1, raising b2 after a stage 2 has finished walks only the new range, so
+# working an exponent upwards in steps costs the same as going straight to the
+# final bound.
 # Note that `auto` does NOT know what is already on disk -- if you are stepping
 # bounds up deliberately, set b2 explicitly.
 b2 = auto
@@ -105,7 +109,9 @@ b2 = auto
 #  comparable work.
 #
 #  SUPERSEDED BY THE WORKTODO LINE: a Pminus1=/Pplus1= entry whose B2 is at or
-#  below its B1 runs stage 1 alone regardless of what is set here.
+#  below its B1 runs stage 1 alone regardless of what is set here. Not the
+#  other way round: `stages = 1` still drops the stage 2 of an entry whose B2
+#  is above its B1.
 #
 #    auto   (default) let the bounds model decide. It may still decline stage 2:
 #           on a small exponent at bias 1 a PRP test is cheap enough that P-1
@@ -157,10 +163,11 @@ pp1_runs = 1,2,3
 #  100%, against B1 = 5M, B2 = 200M at the true depth of 77. Values below about
 #  40 are wrong in the same direction, just less obviously: 1 still claims 99.8%.
 #
-#  SUPERSEDED BY THE WORKTODO LINE: a Pfactor= line's how_far_factored, or a
-#  Pminus1=/Pplus1= line's sieve_depth, is used instead for that entry -- it is
-#  per-exponent and current, where this is one number for the whole queue. The
-#  value here applies to a bare exponent, and to any line that omits its own.
+#  SUPERSEDED BY THE WORKTODO LINE: a Pfactor= or Pplus1= line's
+#  how_far_factored, or a Pminus1= line's sieve_depth, is used instead for that
+#  entry -- it is per-exponent and current, where this is one number for the
+#  whole queue. The value here applies to a bare exponent, and to any line that
+#  omits its own.
 # ---------------------------------------------------------------------------
 factored_to = auto
 
@@ -168,7 +175,8 @@ factored_to = auto
 # ---------------------------------------------------------------------------
 #  HOW MUCH A FACTOR IS WORTH relative to a PRP "composite" result.
 #  1.0 = equally valuable. 2.0 = a factor is worth two PRP tests, which pushes
-#  "auto" towards larger bounds. Ignored when b1 is set explicitly.
+#  "auto" towards larger bounds. Ignored when b1 and b2 are both set
+#  explicitly.
 #
 #  SUPERSEDED BY THE WORKTODO LINE: a Pfactor= entry's tests_saved is the same
 #  coefficient and is used instead for that entry -- PrimeNet knows whether the
@@ -202,19 +210,23 @@ bias = 2.0
 #  Recommended workflow for a new exponent:
 #     1. put the exponent in worktodo.txt
 #     2. Mp_p-1_gpu.exe --tune noconfig      (optional; targets that exponent
-#                                               and prints a verified
-#                                               recommendation)
+#                                             and prints a verified
+#                                             recommendation)
 #     3. Mp_p-1_gpu.exe                      (auto picks the best verified one)
 #
-#  Step 2 is per exponent, not once per GPU. Besides tune.txt it writes
-#  Mp_p-1_gpu-tune-config.txt, whose kernel options are specific to the
-#  transform they were measured on -- each block records the exponent range it
-#  was tuned for, and a run ignores any block that does not cover its own
-#  exponent. See MANUAL.md, "Tuning".
+#  Step 2 is per exponent, not once per GPU. Besides tune.txt, a --tune
+#  without noconfig also writes Mp_p-1_gpu-tune-config.txt, whose kernel
+#  options are specific to the transform they were measured on -- each block
+#  records the exponent range it was tuned for, and a run ignores any block
+#  that does not cover its own exponent. See MANUAL.md, "Tuning".
 #
 #  Set an explicit spec (e.g. 1:512:8:256:202) only to override that choice.
 #  An explicit spec skips candidate selection but is still verified, unless
 #  verify_fft = 0.
+#
+#  verify_fft is not set in this template; the value COMPILED IN is 1. With
+#  verify_fft = 0 the first candidate is taken as it is, with no correctness
+#  check and no timing. Leave it at 1.
 # ---------------------------------------------------------------------------
 fft = auto
 
@@ -227,7 +239,8 @@ device = auto
 
 # ---------------------------------------------------------------------------
 #  THE EXPONENT QUEUE AND OUTPUT.
-#    worktodo_file      exponents to work on, one per line -- see that file
+#    worktodo_file      exponents to work on, one per line -- see
+#                       worktodo_instructions.txt
 #    results_file       factors and no-factor results are appended here
 #    report_every       squarings between progress-line updates
 # ---------------------------------------------------------------------------
@@ -245,10 +258,21 @@ report_every = 1000
 #  a little. Lets Ctrl-C or a crash resume from nearby instead of from
 #  scratch. NOT the gcd: that phase is one single call with no intermediate
 #  state to checkpoint, so an interrupted gcd always restarts from its
-#  beginning regardless of this setting -- at GMP's ~12s worst case (see
-#  gcd_threads below for why it's GMP by default), that is not much to redo.
+#  beginning regardless of this setting -- GMP's gcd takes seconds (about 12s
+#  at M82589933; see gcd_threads below for why it's GMP by default), so that is
+#  not much to redo.
 # ---------------------------------------------------------------------------
 checkpoint_seconds = 90
+
+# Two more save-file keys, not set in this template; the values shown are the
+# ones COMPILED IN.
+#   checkpoint = 1           0 writes and reads no save files at all: an
+#                            interrupted job starts again from scratch, and
+#                            `extend` has nothing to build on.
+#   checkpoint_file = auto   auto names each job's files itself
+#                            (pm1_<p>_*.save, pp1_<p>_*.save). A name of your
+#                            own is used for every job instead, and is never
+#                            deleted.
 
 
 # ---------------------------------------------------------------------------
@@ -268,9 +292,9 @@ gcd_threads = 8
 
 
 # ---------------------------------------------------------------------------
-#  REUSING COMPLETED WORK WHEN YOU RAISE A BOUND.
+#  REUSING COMPLETED WORK WHEN YOU RAISE A BOUND (P-1 only).
 #
-#  On by default. Raising a bound then costs only the difference:
+#  On by default. Raising a P-1 bound then costs only the difference:
 #
 #    b1  a completed smaller B1 is extended to the new one, since E(oldB1)
 #        divides E(newB1). The saving is exactly oldB1/newB1 of the squarings.
@@ -280,6 +304,7 @@ gcd_threads = 8
 #
 #  The superseded stage-2 file is deleted once the wider one is safely written.
 #  Set to 0 to always compute from scratch (useful only for verification).
+#  P+1 has neither: raising a P+1 bound runs that P+1 run from the start.
 # ---------------------------------------------------------------------------
 extend = 1
 
@@ -293,7 +318,7 @@ extend = 1
 #  exponent is still queued on another line, so a queued larger B1 can extend
 #  them, and whenever a job is interrupted or fails, since its line stays.
 #  A checkpoint_file you named yourself is never deleted.
-#  1: keep them all, to raise b1 or b2 on a finished exponent later (`extend`).
+#  1: keep them all, to raise b1 or b2 on a finished P-1 job later (`extend`).
 # ---------------------------------------------------------------------------
 keep_save_files = 0
 
@@ -303,9 +328,9 @@ keep_save_files = 0
 #
 #  worktodo.txt accepts Pfactor=, Pminus1= and Pplus1= assignment lines
 #  alongside plain exponents. None of them is trial factoring -- this program
-#  does not do bit-depth-range TF, which Prime95 calls "Factor=", a keyword it
-#  does not recognise. They differ in who picks the bounds, and which method
-#  runs:
+#  does not do bit-depth-range TF, which Prime95 calls "Factor=", a keyword
+#  this program does not recognise. They differ in who picks the bounds, and
+#  which method runs:
 #    Pminus1=  P-1, with B1/B2 already chosen; used as-is (see below).
 #    Pplus1=   P+1, likewise, plus the run number that fixes the start.
 #              PrimeNet does not issue these -- its work type 6 is marked
@@ -316,19 +341,19 @@ keep_save_files = 0
 #              PRP-test credit. The client is expected to pick its own
 #              bounds from those two numbers, exactly the role this
 #              program's own factored_to/bias already play for "auto".
-#  These are two WORK TYPES in the shared worktodo-file format Prime95
+#  These are three WORK TYPES in the shared worktodo-file format Prime95
 #  itself defines, not "AutoPrimeNet writes one, Prime95 writes the other"
-#  -- either program can emit either line, chosen by which assignment type
+#  -- either program can emit any of them, chosen by which assignment type
 #  PrimeNet handed out, not by which client fetched it. AutoPrimeNet
 #  (github.com/tdulcet/AutoPrimeNet) is the maintained tool that speaks
 #  this format on your behalf; this program never talks to PrimeNet itself
 #  -- AutoPrimeNet is a separate program you run alongside this one,
 #  watching the same worktodo.txt/results.txt.
 #
-#  A Pminus1= line's own B1/B2 -- not this program's cost model -- are used
-#  whenever present, on the theory that PrimeNet's assignment is the whole
-#  reason to run AutoPrimeNet alongside this program in the first place. A
-#  Pfactor= line or a bare exponent has none to honor, and falls back to
+#  A Pminus1= or Pplus1= line's own B1/B2 -- not this program's cost model --
+#  are used whenever present, on the theory that PrimeNet's assignment is the
+#  whole reason to run AutoPrimeNet alongside this program in the first place.
+#  A Pfactor= line or a bare exponent has none to honour, and falls back to
 #  b1/b2 above (auto by default), same as always.
 # ---------------------------------------------------------------------------
 
@@ -343,8 +368,8 @@ keep_save_files = 0
 # older config.txt therefore keeps whatever that file says -- if you want the
 # waiting behaviour, set it here explicitly.
 #   wait_for_work        yes | no  (also accepts 1/0, true/false, on/off)
-#   wait_poll_seconds     how often to recheck the queue while waiting, in
-#                          seconds -- only used when wait_for_work = yes
+#   wait_poll_seconds    how often to recheck the queue while waiting, in
+#                        seconds -- only used when wait_for_work = yes
 wait_for_work = yes
 wait_poll_seconds = 5
 

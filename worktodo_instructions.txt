@@ -10,10 +10,11 @@ HOW THE QUEUE WORKS
 
   One line per job, top to bottom. Mp_p-1_gpu works the first line, removes
   it once that job is done (found a factor or not -- either way the result
-  is in results.txt), then moves to the next. '#' starts a comment; blank
-  lines are ignored -- the same convention as config.txt.
+  is in results.txt), then moves to the next. A line starting with '#' is a
+  comment and blank lines are ignored. Unlike in config.txt, a '#' after an
+  entry does not start a comment: the line is refused as malformed.
 
-  If a job is interrupted (Ctrl+C, or the program is killed), its line stays
+  If a job is interrupted (Ctrl-C, or the program is killed), its line stays
   untouched -- relaunching resumes that exponent from its checkpoint, then
   continues down the queue. A job that writes several results (P+1 runs, or
   method = both) does not redo or re-report the runs it already finished:
@@ -53,8 +54,8 @@ WHAT A LINE LOOKS LIKE
   The full field layout of each shape, optional parts in brackets:
 
     Pfactor=[aid,]1,2,<exponent>,-1,<how_far_factored>,<tests_saved>[,"<known_factors>"]
-    Pminus1=[aid,]1,2,<exponent>,-1,<B1>,<B2>[,<sieve_depth>[,<B2_start>[,"<known_factors>"]]]
-    Pplus1=[aid,]1,2,<exponent>,-1,<B1>,<B2>,<nth_run>[,<how_far_factored>[,"<known_factors>"]]
+    Pminus1=[aid,]1,2,<exponent>,-1,<B1>,<B2>[,<sieve_depth>[,<B2_start>]][,"<known_factors>"]
+    Pplus1=[aid,]1,2,<exponent>,-1,<B1>,<B2>,<nth_run>[,<how_far_factored>][,"<known_factors>"]
 
   MANUAL.md has the full description of every field.
 
@@ -63,7 +64,8 @@ WHAT THE LINE OVERRIDES
 
   Entries run under config.txt's settings. Only the exponent, and whatever
   the assignment line itself supplies, varies per entry -- and where a line
-  does supply a value, THE LINE WINS over config.txt, without exception:
+  does supply a value, THE LINE WINS over config.txt (one exception, under
+  stages):
 
     B1 / B2            a Pminus1= or Pplus1= line's own bounds are used as
                        given. A Pfactor= line or a bare exponent has none,
@@ -73,18 +75,21 @@ WHAT THE LINE OVERRIDES
                        line wins. A Pfactor= line and a bare exponent name no
                        method and use config.txt's `method`.
     stages             bounds giving B1 alone (B2 = 0, B2 = B1, or B2 < B1)
-                       mean stage 1 alone, whatever `stages` says.
-    factored_to        from a Pfactor= line's how_far_factored, or a
-                       Pminus1=/Pplus1= line's sieve_depth when in range.
+                       mean stage 1 alone, whatever `stages` says. The
+                       exception: `stages = 1` (or `stage2 = no`) still drops
+                       the stage 2 of a line whose B2 is above its B1.
+    factored_to        from a Pfactor= or Pplus1= line's how_far_factored,
+                       or a Pminus1= line's sieve_depth, when in range.
     bias               from a Pfactor= line's tests_saved, when non-zero.
     pp1_runs           a Pplus1= line's nth_run replaces the whole list.
 
 
-MINIMUM EXPONENT: 786613
+MINIMUM EXPONENT: 786433
 
-  Below that, even the smallest FFT shape in the catalog (256x256x2) has too
-  few bits per word to be usable, and every command -- --bounds, --tune, a
-  real run -- fails with "no FFT fits this exponent".
+  Below that, even the smallest FFT shape in the catalogue (256:2:256,
+  262144 words) has too few bits per word to be usable. --bounds stops with
+  "no FFT fits this exponent", and a run ends with "FAILED: no usable FFT
+  config".
 
 
 USING IT WITH AUTOPRIMENET
@@ -99,9 +104,9 @@ USING IT WITH AUTOPRIMENET
   program waits rather than exiting when the queue is momentarily empty.
 
   Both programs take worktodo.txt.lck and results.txt.lck while they use
-  those files (since 1.9.10; tested with AutoPrimeNet 2.0.1), so neither
-  overwrites the other's changes. To add work by hand while both run, do
-  NOT edit worktodo.txt: put the lines in worktodo.add, which AutoPrimeNet
+  those files (since 1.9.10; tested with AutoPrimeNet 2.0.1 and 2.0.2), so
+  neither overwrites the other's changes. To add work by hand while both run,
+  do NOT edit worktodo.txt: put the lines in worktodo.add, which AutoPrimeNet
   appends to worktodo.txt under the lock when it starts and then every
   --timeout interval (an hour by default). Or stop both programs first.
 

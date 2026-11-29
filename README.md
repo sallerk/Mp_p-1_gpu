@@ -29,8 +29,9 @@ repository, so its exact source is a checkout away (`git checkout v1.4`), and
 each builds the same way. [CHANGELOG.md](CHANGELOG.md) is the same history in
 one file.
 
-GitHub's green *Code → Download ZIP* button gives you the **whole repository**,
-every version at once.
+GitHub's green *Code → Download ZIP* button gives you the current source only.
+Each earlier version's source is at its tag, and its release page has a ZIP of
+it.
 
 ## Speed
 
@@ -40,10 +41,10 @@ checkpoint, no tuning cache. 1.8's M82589933 row is two runs agreeing within
 2%; every other row is a single clean run in a fresh sandbox with no
 tune.txt/fft-verified.txt/checkpoint carried over from any other run. Every
 PrMers `setup` figure is wall-clock total minus PrMers's own two reported
-`Elapsed time` figures (stage 1, stage 2) -- it isn't printed directly, so
+`Elapsed time` figures (stage 1, stage 2) — it isn't printed directly, so
 this needed timing the process from the outside, and is why it took a
 second pass to fill in: the first pass only recorded PrMers's own numbers.
-M100003573 was measured on 1.8.1, not 1.8 -- functionally identical here,
+M100003573 was measured on 1.8.1, not 1.8 — functionally identical here,
 since nothing 1.8.1 changed touches stage 1, stage 2, or the default gcd
 path.
 
@@ -72,23 +73,23 @@ path.
 | PrMers | v99.95 | 1m20s | 3m53s | 5m58s | *(in stage)* | 11m12s | 2.05x |
 
 **The gap is the gcd, and it grows with the exponent.** 1.8/1.8.1's stage
-1/stage 2 match 1.7's to within a couple of seconds at every size -- both
+1/stage 2 match 1.7's to within 5% at every size — both
 run the same GPU kernels, picking the same transform shape. The only thing
 that changed is `gcd CPU`: this project's own half-GCD (1.7) vs. GMP's
 `mpz_gcd` (1.8+), which finishes in single-digit-to-teens seconds regardless
-of exponent while 1.7's own gcd cost scales with it -- 41s at 26M digits,
+of exponent while 1.7's own gcd cost scales with it — 41s at ~26M,
 3m57s at 100M. That trend is clean and monotonic across all five points,
 1.35x-1.71x against 1.7. Stage-2 accumulator res64 matched at every
 Mp_p-1_gpu-vs-Mp_p-1_gpu comparison run, confirming the gcd swap changed
 nothing about correctness; PrMers's own res64 isn't directly comparable
-(different stage-2 construction -- see below) but its found/not-found
+(different stage-2 construction — see below) but its found/not-found
 verdict matched at every exponent all three tools were run at.
 
 **PrMers's gap trends the same way, on its side, once its setup is counted
 consistently.** Its own gcd is folded into the stage figures above (marked
 *in stage*) rather than broken out. Across the five exponents it ranges
 1.59x-2.18x and climbs with size almost monotonically, dipping only at the
-very largest exponent (2.18x at 82.6M vs 2.05x at 100M) -- close enough to
+very largest exponent (2.18x at 82.6M vs 2.05x at 100M) — close enough to
 be within run-to-run noise rather than a real reversal. This is a
 materially cleaner trend than an earlier pass of this table showed, because
 that pass only had PrMers's `setup` isolated at one exponent (M82589933)
@@ -107,15 +108,15 @@ Full methodology, PrMers's V-trace stage 2, and older-version numbers are in
 
 Build from source — Visual Studio 2019/2022 with "Desktop development with
 C++" (or take the prebuilt binary from Download above). `build.bat` also
-needs GMP installed once via the vcpkg that ships with Visual Studio; it
-prints the exact command if it's missing. See [MANUAL.md](MANUAL.md) for
-that one-time step:
+needs GMP installed once via vcpkg, which ships with Visual Studio 2022 17.6
+and later; it prints the exact command if GMP is missing. See
+[MANUAL.md](MANUAL.md) for that one-time step. Then:
 
-```bash
+```
 build.bat
 ```
 
-```bash
+```
 Mp_p-1_gpu.exe --selftest
 Mp_p-1_gpu.exe
 ```
@@ -133,7 +134,7 @@ job.
 
 | | |
 |---|---|
-| GPU | any OpenCL 1.2 GPU — NVIDIA, AMD or Intel. Developed on an RTX 3070. |
+| GPU | any GPU whose driver supports OpenCL 2.0 or later — NVIDIA, AMD or Intel. Developed on an RTX 3070. |
 | Runtime | `OpenCL.dll`, which **ships with your GPU driver**. Nothing to install. |
 | OS | the prebuilt binaries are 64-bit Windows. The MSVC port took real work — see [ATTRIBUTION.md](ATTRIBUTION.md) — so a Linux build is not a given; no Makefile or CI exists yet. |
 
@@ -143,7 +144,7 @@ including one with a different GPU vendor.
 
 ## Scope and limitations
 
-- **P-1 only implements factoring**, not PRP or Lucas–Lehmer — for that, see
+- **Factoring only**, not PRP or Lucas–Lehmer — for that, see
   [PRPLL / gpuowl](https://github.com/preda/gpuowl), which this is built on.
 - **P+1 is a secondary mode**, lower yield per unit of GPU time than P-1. It
   exists because no GIMPS *GPU* tool offers P+1 at all; run it in earnest only
@@ -157,9 +158,9 @@ including one with a different GPU vendor.
   [AutoPrimeNet](https://github.com/tdulcet/AutoPrimeNet) reads and writes
   (assignment IDs, known factors), so running that alongside this program
   covers the fetch/submit half; without it, results are written for you to
-  upload manually. See `MANUAL.md` for the details.
+  upload manually. See [MANUAL.md](MANUAL.md) for the details.
 
-The full, per-version list is in each version's own README.
+The full list is in [MANUAL.md](MANUAL.md#scope-and-limitations).
 
 ## Name
 

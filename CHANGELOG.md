@@ -7,14 +7,14 @@ instead of aborting the program, a resumed job no longer reports its finished
 runs again, a finished job's save files are deleted, and a lock file this
 program lets go of is gone at once even while another program has it open.**
 No arithmetic changed: residues and `results.txt` lines are identical to
-1.9.10's apart from the version.
+1.9.10's apart from the version and timestamp.
 
 ### a kernel that failed to compile aborted the program
 
 A compile error was thrown as a type nothing caught, so the program aborted
-(exit code `0xC0000409`): no `FAILED:` line, no pause at exit, no reason in
-the log. An option in `Mp_p-1_gpu-tune-config.txt` that the GPU driver
-rejects did this to every job. Now:
+(exit code `0xC0000409`) right after logging the compile error: no `FAILED:`
+line, no pause at exit. An option in `Mp_p-1_gpu-tune-config.txt` that the GPU
+driver rejects did this to every job it applied to. Now:
 
 - While the FFT is being chosen, a candidate whose kernels do not compile is
   skipped (`does not compile -- NOT USING IT`). It is not written to
@@ -45,7 +45,7 @@ Now each result is recorded in `worktodo.txt.reported` (named after
 the runs recorded for that entry at the same bounds, and says so: `P+1 run 1
 (start 2/7) is already in results.txt -- not redoing it`. A recorded P+1
 factor still ends the P+1 runs. An entry's lines go when its line leaves
-`worktodo.txt`, with any of entries no longer queued, and the file is deleted
+`worktodo.txt`, as do those of entries no longer queued, and the file is deleted
 once empty. A line left behind can only skip a run whose result is already
 in `results.txt`: the exponent, assignment ID, run and bounds must all match.
 
@@ -54,12 +54,11 @@ recorded. AutoPrimeNet tells PrimeNet that such an assignment is finished only
 if its line is already gone when it reads the result. If the line survives (a
 crash, or Ctrl-C while another program holds the lock), the next start repeats
 the gcds from the checkpoints (all of P-1, with `checkpoint = 0`) and writes
-the result once more as the line is removed, so the assignment is closed. The message after Ctrl-C says
-which of the two will happen.
+the result once more as the line is removed, so the assignment is closed. The
+message after Ctrl-C says which of the two will happen.
 
 `results.txt` is now flushed to disk before the run is recorded or the line
-removed, as `worktodo.txt` already was, so a power cut cannot leave either
-without the result.
+removed, so a power cut cannot leave either without the result.
 
 ### save files were never deleted
 
@@ -85,9 +84,9 @@ until deleted by hand; nothing goes looking for them.
 
 Letting go of `worktodo.txt.lck` or `results.txt.lck` was meant to remove the
 name at once, even while another program -- an antivirus scanner, the search
-indexer -- has the file open. Since 1.9.10 it did not: the name stayed
+indexer -- has the file open. In 1.9.10 it did not: the name stayed
 "delete pending" until that program closed the file, and in the meantime an
-exclusive create fails with "access denied" instead of "file exists".
+exclusive create failed with "access denied" instead of "file exists".
 AutoPrimeNet (2.0.1 and 2.0.2) treats that as an error -- it logs `Failed to
 open the ... lockfile` and gives up on the operation instead of waiting. This
 program, meeting its own lock in that state, retried for up to 5 s and then
@@ -96,35 +95,55 @@ name goes as the lock is let go. Nothing else changed: however the program
 ends, Windows still removes its lock, and on a drive without POSIX deletes
 (FAT32, exFAT) the lock behaves as before.
 
+### documentation corrected
+
+Every text file was proofread against the code. The corrections that change
+what a reader would do:
+
+- The minimum exponent is 786433, not 786613. Only `--bounds` says "no FFT
+  fits this exponent"; a run ends with `FAILED: no usable FFT config`.
+- In `worktodo.txt` only a line that starts with `#` is a comment. A `#`
+  after an entry makes the line malformed, where the docs said `#` worked as
+  in `config.txt`.
+- `stages = 1` in `config.txt` still drops the stage 2 of a `Pminus1=` or
+  `Pplus1=` line whose B2 is above its B1. The docs said such a line always
+  wins.
+- `config.txt` called `pm1` the default `method`, but the template sets
+  `both`, which runs P+1 before P-1 on a bare exponent or a `Pfactor=` line.
+  `pm1` is the value compiled in, used only when the key is absent. The
+  template's value is unchanged.
+- `config.txt` now describes `checkpoint`, `checkpoint_file` and
+  `verify_fft`, the three keys it left out.
+- `ATTRIBUTION.md` now credits `sha3.{h,cpp}` to D. Richard Hipp (2-clause
+  BSD, with its notice) and `md5.cpp` to Colin Plumb (public domain). Both
+  were listed as gpuowl's.
+
 ### verified
 
-The full `--selftest` passes, with new checks of the reported-runs record, of
-which save files a finished job deletes, and of a lock let go while another
-program has it open. The parts that need no GPU, these checks among them, ran
-on the final binary. The GPU part ran on an earlier build that differed in the
-wording of one message and in the lock fix; no GPU self-test takes a lock.
-Compiler warnings are unchanged from 1.9.10's. With the binary itself, against
-the released 1.9.10:
+The full `--selftest` passes on the final binary, with new checks of the
+reported-runs record, of which save files a finished job deletes, and of a lock
+let go while another program has it open. Compiler warnings are unchanged from
+1.9.10's. With the binary itself, against the released 1.9.10:
 
 - **Kernels that do not compile** (a tune-config option the driver rejects):
-  1.9.10 aborted with `0xC0000409` and no message, both while choosing the
-  FFT and, with `verify_fft = 0`, at stage 1. 1.9.11 skipped every candidate,
-  ended with `FAILED: Can't compile transpose.cl` and exit code 2, kept the
-  line, and wrote nothing to `fft-verified.txt`. A tune-config without a final
-  newline aborted 1.9.10 and is read by 1.9.11, which runs the job. A
-  `tune.txt` without one aborted 1.9.10; 1.9.11 ends with `FAILED: could not
-  read tune.txt`.
+  1.9.10 logged the compile error and then aborted with `0xC0000409`, both
+  while choosing the FFT and, with `verify_fft = 0`, at stage 1. 1.9.11
+  skipped every candidate, ended with `FAILED: Can't compile transpose.cl` and
+  exit code 2, kept the line, and wrote nothing to `fft-verified.txt`. A
+  tune-config without a final newline aborted 1.9.10 and was read by 1.9.11,
+  which ran the job. A `tune.txt` without one aborted 1.9.10; 1.9.11 ended
+  with `FAILED: could not read tune.txt`.
 - **Resumed jobs**, each checked against an uninterrupted run of the same job:
   stopped after P+1 run 1 (also with `checkpoint = 0`, and killed instead of
   stopped), during run 2's stage 1, during P-1 after three P+1 runs, and with
   Ctrl-C while another program held `worktodo.txt.lck`. 1.9.10 wrote the
   finished runs' lines again every time -- 7 lines instead of 4 for `method =
   both` -- and with `checkpoint = 0` recomputed them. 1.9.11 wrote exactly the
-  uninterrupted run's lines and left no record file behind. An assignment's
-  P-1 no-factor result after Ctrl-C at the lock is written once more by both,
-  after only the gcds, as intended. Also checked: a recorded P+1 factor still
-  ends the P+1 runs; `pp1_runs = 1,1` runs once; a b1 raised between
-  restarts runs at the new bounds.
+  uninterrupted run's lines and left no record file behind. The one deliberate
+  exception: an assignment's P-1 no-factor result after Ctrl-C at the lock is
+  written once more by both, after only the gcds. Also checked: a recorded P+1
+  factor still ends the P+1 runs; `pp1_runs = 1,1` runs once; a `b1` raised
+  between restarts runs at the new bounds.
 - **Save files:** all 8 deleted after a finished `method = both` job; kept
   with `keep_save_files = 1`; kept while the same exponent was queued again,
   extended by the second job, then deleted; kept, with the line, when
@@ -138,6 +157,11 @@ the released 1.9.10:
   own lock call ran. In 20 runs each, it failed with `PermissionError` every
   time against 1.9.10 and against 1.9.11 before the fix, and took the lock
   every time against 1.9.11, with no lock file left behind.
+- **A live PrimeNet assignment:** AutoPrimeNet 2.0.2 fetched a P-1 job
+  (B1=5000000, B2=150000000) and reported its result, which PrimeNet accepted.
+  It ran on the build before the lock fix, with both programs sharing
+  `worktodo.txt` and `results.txt` under the locks; the job's save files were
+  deleted and no lock or record file was left behind.
 
 ## 1.9.10
 
@@ -150,13 +174,14 @@ identical to 1.9.9's apart from the version.
 
 GIMPS programs that share `worktodo.txt` and `results.txt` (AutoPrimeNet,
 mfaktc, mfakto, CUDALucas) take a lock first: create `worktodo.txt.lck`
-exclusively, wait while someone else's exists, delete it when done. AutoPrimeNet's
-author confirmed the convention is meant for every GIMPS program. This one
-ignored it, and removing a finished job's line rewrote `worktodo.txt` -- read
-it, write a temporary copy, rename, and if the rename failed, delete
-`worktodo.txt` and rename again. An assignment AutoPrimeNet appended in between
-was lost, and after that delete there briefly was no `worktodo.txt` at all.
-This program's open handle could also make AutoPrimeNet's own rewrite fail.
+exclusively, wait while someone else's exists, delete it when done.
+AutoPrimeNet's author confirmed the convention is meant for every GIMPS program.
+This one ignored it, and removing a finished job's line rewrote
+`worktodo.txt` -- read it, write a temporary copy, rename, and if the rename
+failed, delete `worktodo.txt` and rename again. An assignment AutoPrimeNet
+appended in between was lost, and after that delete there briefly was no
+`worktodo.txt` at all. This program's open handle could also make AutoPrimeNet's
+own rewrite fail.
 
 Now every read and change of `worktodo.txt`, and every append to `results.txt`,
 holds the file's lock:
@@ -292,8 +317,8 @@ Windows 10 2004 and later, a process that has not asked for a finer timer sleeps
 in steps of the default ~15.6 ms tick, whatever other programs requested --
 measured here, `Sleep(1)`, `Sleep(2)` and `Sleep(3)` all took 15.7 ms. This
 program never asked. Below roughly 10M the GPU finishes the work it has queued
-well inside that and sits idle until the host wakes: at M1000003 stage 1 ran with
-the GPU **44% busy**, drawing 140 W.
+well inside that and sits idle until the host wakes: at M1000003 stage 1 ran
+with the GPU **44% busy**, drawing 140 W.
 
 `main()` now calls `timeBeginPeriod(1)`. Measured against 1.9.8, same GPU,
 binaries alternated run by run:
@@ -329,8 +354,8 @@ M15000457, 10 selections each      2:256:4:256:101   1:256:4:256:101   4:256:4:2
 
 In a fresh process the first candidate happened to be timed while the GPU was
 still boosted, so 1.9.8 often picked right by luck of order. In a long-running
-process -- how AutoPrimeNet runs it -- every candidate could be timed cold, and 3
-of 8 picks were wrong, once choosing a transform ~40% slower in stage 1.
+process -- how AutoPrimeNet runs it -- every candidate could be timed cold, and
+3 of 8 picks were wrong, once choosing a transform ~40% slower in stage 1.
 
 `timePRP` now runs whole blocks of its own measured loop, check updates
 included, until at least `TIME_PRP_WARM_SECONDS` (1 s, twice the observed ramp)
@@ -347,8 +372,9 @@ M15000457 with 1.9.8 recorded `4:256:4:256:202` at 483.8 us/it and left
 **Limitation that remains.** At a wavefront exponent (M125000003) the two best
 candidates are only ~1.5% apart. 8 of 10 selections picked the faster one; the
 two misses came in consecutive runs during a burst of CPU load from another
-program, when kernel compiles took 9-10 s instead of 5-6 and both readings moved.
-1.9.8 has the same exposure. Closing it would need close contenders re-timed.
+program, when kernel compiles took 9-10 s instead of 5-6 and both readings
+moved. 1.9.8 has the same exposure. Closing it would need close contenders
+re-timed.
 
 ### costs and compatibility
 
@@ -487,13 +513,14 @@ of finishing a walk whose result is already known to be worthless.**
 
 Stage 1's gcd is CPU-only, so it runs on a background thread while stage 2 walks
 on the GPU. That overlap is a bet, and when stage 1 came up empty -- the common
-case -- it pays: the gcd costs nothing, having finished during a walk that had to
-happen anyway.
+case -- it pays: the gcd costs nothing, having finished during a walk that had
+to happen anyway.
 
-The losing side was being paid in full. `runPM1Stage2` ran to completion and only
-then did `gcdTask.get()` reveal that stage 1 had the factor all along, at which
-point the whole walk was discarded. Stage 1's gcd can land in seconds while stage
-2 runs for many minutes, so essentially all of it was wasted wall time.
+The losing side was being paid in full. `runPM1Stage2` ran to completion and
+only then did `gcdTask.get()` reveal that stage 1 had the factor all along, at
+which point the whole walk was discarded. Stage 1's gcd can land in seconds
+while stage 2 runs for many minutes, so essentially all of it was wasted wall
+time.
 
 Measured on **M24000577**, B1=300000 B2=9000000, factor 13504596665207 found by
 stage 1, everything else held constant:
@@ -508,9 +535,10 @@ after    3.7s      [4/5 stage 2 GPU] stage 1's gcd found a factor
 On a fresh run with no stage-1 checkpoint that is about 4m40s falling to 1m55s.
 
 Prime95 arrives at the same place by a different route: its stage-1 GCD does
-`goto bingo`, jumping past the entire stage-2 body, and running stage 2 anyway is
-an opt-in `Stage1GCD` INI setting. It can skip stage 2 because its gcd happens
-first; this program has already started stage 2 by then, so it stops it instead.
+`goto bingo`, jumping past the entire stage-2 body, and running stage 2 anyway
+is an opt-in `Stage1GCD` INI setting. It can skip stage 2 because its gcd
+happens first; this program has already started stage 2 by then, so it stops it
+instead.
 
 ### what the flag is gated on
 
@@ -595,9 +623,9 @@ program does not run. That reasoning is unchanged and still in the source; the
 decision it fed is reversed. The field names the transform length stage 2 ran
 at, this program has such a length, and a consumer reading it as "the FFT
 stage 2 used" gets a true answer. `poly1-size` and `poly2-size` stay absent,
-and the line between them is worth stating: those size polynomials that are
-never built here, so any value would be invented, where a length stage 2
-genuinely runs at is not.
+and the line between them is worth stating: those sizes describe polynomials
+that are never built here, so any value would be invented, where a length
+stage 2 genuinely runs at is not.
 
 **It always equals `fft-length`.** One FFT is chosen per job in `main()` and
 one `Gpu` built from it; `runPM1Stage1`, `runPM1Stage2`, `runPP1Stage1` and
@@ -611,8 +639,8 @@ fewer fit the memory budget and `pickStage2Shape` drops to a coarser `(D, w)`
 with more muls per prime.
 
 Prime95's two lengths differ because its stage 2 is a different algorithm: its
-stage-2 transform is *longer* than its stage-1 one -- 25*2^20 to 30*2^20 on
-M461051111, 189*2^18 to 216*2^18 on M849153401 -- which costs time, so
+stage-2 transform is *longer* than its stage-1 one -- `25*2^20` to `30*2^20`
+on M461051111, `189*2^18` to `216*2^18` on M849153401 -- which costs time, so
 something forces it. Polymult sums many coefficient products into each output
 and needs the round-off headroom fewer bits per word buys.
 
@@ -774,7 +802,7 @@ The acceptance harness, in two scenarios:
     line, so the precedence chain is verified rather than assumed. Twelve log
     assertions; 61 malformed lines fed in one at a time, since the queue is
     fail-fast and a bad line cannot share a file with good ones; and 8 valid
-    lines checked through `--bounds` rather than by running (see Unreleased:
+    lines checked through `--bounds` rather than by running (see 1.9.6:
     the label on that group was wrong, and is now two groups).
   - `resume`: three lines at one (exponent, B1) with rising B2 and
     checkpointing ON, the only way to reach this program's own B2 extension.
@@ -1069,14 +1097,11 @@ rather than assumed. The assignment ID and known factors are echoed back into
 JSON keys, so AutoPrimeNet's upload step stays consistent with what PrimeNet
 expects back.
 
-**A `Pminus1=` assignment's own B1/B2 are used whenever present.** A
-`Pfactor=` line or a bare exponent has none to honor, and falls back to
-config.txt's own `b1`/`b2` (auto by default) exactly as before. (An earlier
-draft of this feature gated this behind a `bounds_source = auto |
-assignment` config key, defaulting to ignoring the assignment's own bounds;
-that key has been removed in favor of always preferring them -- the whole
-point of running AutoPrimeNet alongside this program is to act on what it
-fetches.)
+**New config.txt key, `bounds_source = auto | assignment`.** A `Pminus1=`
+line carries its own B1/B2. `auto` (the default) ignored them and computed
+fresh bounds, as for a bare exponent; `assignment` used the line's own. A
+`Pfactor=` line or a bare exponent has none, and always used config.txt's
+`b1`/`b2`. 1.8.1 removed the key: a line's own bounds now always win.
 
 A `Pfactor=`'s `how_far_factored`/`Pminus1=`'s `sieve_depth` now feeds
 `factored_to`'s existing auto-default (an explicit `factored_to=` in
@@ -1116,8 +1141,8 @@ GPLv3-compatible (LGPLv3+/GPLv2+, licensee's choice; see `ATTRIBUTION.md`) --
 Mp_p-1_gpu is already GPLv3 in full. One real trade-off: `mpz_gcd` has no
 progress callback, so unlike the previous implementation this specific call
 can no longer be interrupted once started -- Ctrl-C is still honored
-immediately before it starts, so the uninterruptible window shrank from
-gcdHalf's ~140s worst case to gcdGmp's ~12s, rather than being eliminated.
+immediately before it starts, and one pressed during the call waits for it
+to finish, up to gcdGmp's ~12s.
 The previous implementation (`gcdHalf`, `gcdLehmer`, `gcdEuclid` in `Gcd.cpp`)
 is untouched and still fully self-tested as the reversion path if this is
 ever pulled.
@@ -1204,9 +1229,9 @@ offered before the 262144-word one that actually fits (20.52 bits/word). Both
 verify, so the first wins: **416 us/it against 90**, a four-times-too-large
 transform for 4.6x the time, silently, on the workflow the README recommends.
 
-`minBpw` already rejected a transform too *small* to be correct -- the same
-oversizing in its extreme form, where the engine refuses to run at all. This
-adds the missing upper bound: candidates more than 2x the smallest usable
+`minBpw` already rejected a transform too *large* for the exponent -- the
+same oversizing in its extreme form, where the engine refuses to run at all.
+This adds the missing upper bound: candidates more than 2x the smallest usable
 transform are demoted behind everything of a sane size. Within that 2x band
 the tuned order still rules, because that is the range where shape tuning
 genuinely decides. Demoted rather than dropped, so an oversized transform that
@@ -1237,8 +1262,8 @@ comparison costs 7s at M786433 and 23s at M99700031. The floor also turned out
 to be actively harmful; see the ordering entry.
 
 How wide the field actually is, measured on M13466917 with no tune.txt at all,
-every candidate 524288 or 1048576 words and so all inside the size band the
-oversizing fix allows:
+every candidate between 524288 and 1048576 words and so all inside the size
+band the oversizing fix allows:
 
 | shape | us/it |
 |---|--:|
@@ -1275,13 +1300,13 @@ RTX 3070 with no tune.txt, that cost real time two different ways:
 The order now ranks on precision headroom, `maxBpw - E/size`, smallest first,
 after sorting by transform size. Every family trades speed for bits per word,
 so the cheapest arithmetic that still clears the exponent is the one to try
-first: here M31^2*M61 (~32 bpw) beats M31*M61 (~40) beats M31^2*M31*M61 (~48),
-and plain FP64 is 4.3x off the pace at M65000011 because consumer nVidia runs
-FP64 at 1/64 rate. Headroom expresses that without naming any of it, which is
-the point -- given a card with fast FP64 the same rule reaches for FP64 exactly
-where it fits. Size has to lead, or a tighter-fitting shape one size up
-outranks the right answer: at M20000003 that is the M61 shape at 1048576 words
-(216 us/it) jumping the 524288-word M31*M61 (169).
+first: here `FP32*M61` (~34 bpw) beats `M31*M61` (~40) beats `FP32*M31*M61`
+(~50), and plain FP64 is 4.3x off the pace at M65000011 because consumer
+NVIDIA cards run FP64 at 1/64 rate. Headroom expresses that without naming any
+of it, which is the point -- given a card with fast FP64 the same rule reaches
+for FP64 exactly where it fits. Size has to lead, or a tighter-fitting shape
+one size up outranks the right answer: at M20000003 that is the M61 shape at
+1048576 words (216 us/it) jumping the 524288-word `M31*M61` (169).
 
 Shapes also appear once per usable variant, and for every NTT family the bpw
 table is variant-independent, so `:101` and `:202` of one shape tie on both
@@ -1324,7 +1349,7 @@ ordering makes that exponent **2.85x faster**.
 It also has a failure mode, found by running the rule against the full range
 rather than the wavefront: it assumes the cheapest arithmetic is the one with
 the lowest bits-per-word ceiling, and FP64 is the exception -- lowest ceiling
-of all at ~19 bpw, and 4.3x off the pace here, because consumer nVidia runs
+of all at ~19 bpw, and 4.3x off the pace here, because consumer NVIDIA runs
 FP64 at 1/64 rate. FP64 only becomes usable below ~19 bpw, which at the
 smallest transform means an exponent under about 5.1e6 -- precisely the region
 the 8-digit floor left unmeasured. At M786433 that ordered FP64 first and took
@@ -1358,12 +1383,13 @@ and mixing them is the exact mistake the change above exists to stop, so an
 entry written by an older build is kept for its verdict and its cost dropped.
 Those exponents re-time once.
 
-The budget covers only candidates that must actually be measured. `fft-verified.txt`
-already recorded a cost next to each verdict; those are now read back, so a
-repeat run of the same exponent on the same GPU and driver re-picks the same
-winner instantly. Delete the file to force a fresh search. A cost is read as
-optional -- a missing or zero one means "unknown" and is re-measured rather
-than treated as free, which would otherwise win every comparison.
+The budget covers only candidates that must actually be measured.
+`fft-verified.txt` already recorded a cost next to each verdict; those are now
+read back, so a repeat run of the same exponent on the same GPU and driver
+re-picks the same winner instantly. Delete the file to force a fresh search. A
+cost is read as optional -- a missing or zero one means "unknown" and is
+re-measured rather than treated as free, which would otherwise win every
+comparison.
 
 **`--tune`'s kernel options now record the exponent they were measured for, and
 are ignored for any other.** `Mp_p-1_gpu-tune-config.txt` holds the winners of
@@ -1510,8 +1536,8 @@ installs -- `Signal`'s constructor is what installs one, and nothing anywhere
 constructs a `Signal`. So every one of those checks has always been dead. It
 went unnoticed while `timePRP` was only reached for a few seconds of
 verification; `--tune` spends its entire run inside it. What does work is
-`gInterrupted`, set by the console control handler `main` installs, and which
-the P-1 job path has used all along. `timePRP` now honours it, `verifyOne`
+`gInterrupted`: the console control handler that `main` installs sets it, and
+the P-1 job path has used it all along. `timePRP` now honours it, `verifyOne`
 rethrows rather than swallowing a stop as "that candidate is broken" (which
 would have cost one Ctrl-C per candidate), and `main` reports an interrupted
 tune as interrupted rather than as a failure, keeping whatever was already
@@ -1542,7 +1568,7 @@ numbers:
 What did transfer is the part that is not about pairing at all: a linear index
 lets the baby table be built incrementally. `x^(j^2)` is quadratic in `j`, so it
 takes a second difference rather than a first -- and needs no inverse. That is
-the change above, and it is where 1.7's speedup comes from.
+the change above, and it is where 1.7's stage-2 speedup comes from.
 
 ## 1.6
 
@@ -1603,8 +1629,8 @@ Stage 2 never needed the gcd's *answer*. It continues from the stage-1
 residue, which is ready the moment stage 1 ends; it only needs to know
 whether a factor turned up, because a factor in hand makes stage 2 pointless.
 So the driver starts the gcd on another thread and goes straight into stage 2.
-Measured on the same job: **613s -> 470s**, 137s saved, with the stage-2
-accumulator residue bit-identical to 1.4 and 1.5.
+Measured on the same job: **613s -> 470s**, with the stage-2 accumulator
+residue bit-identical to 1.4 and 1.5.
 
 It is a speculation, and the odds are on the record -- the bounds model prints
 its own stage-1 success estimate, typically a few percent. In the ~97% of jobs
@@ -1634,8 +1660,8 @@ the base case of every other tier's recursion.
 `KARATSUBA_LIMBS` had been 40 since before Toom-3, Toom-4 and the
 thread-local allocator existed, and re-measuring found the real crossover is
 48: at 40 limbs schoolbook is still the faster of the two (1.579us against
-Karatsuba's 1.765us), and Karatsuba only takes the lead at 48 (2.500us
-against 2.302us).
+Karatsuba's 1.765us), and Karatsuba only takes the lead at 48 (schoolbook's
+2.500us against Karatsuba's 2.302us).
 
 The inner loop itself was read-modify-writing the accumulator word twice per
 iteration -- once to add the product's low half, once to add the incoming
@@ -1648,8 +1674,8 @@ agreeing within 0.25s), aggregate multiply CPU-time 325s -> 314s.
 
 **The gcd is about 2.4x faster.** Nothing about running the program changed --
 no new options, no config keys, no file formats. This is entirely about the
-phase that prints `gcd CPU` and leaves the GPU idle, which at 100M-digit
-exponents was taking longer than the GPU work it followed. At the production
+phase that prints `gcd CPU` and leaves the GPU idle, which at exponents near
+100M was taking longer than the GPU work it followed. At the production
 size used for measurement throughout (M82589933, a 1,290,468-limb gcd), one
 `gcdHalf` call went from **338s to 143s**.
 
@@ -1691,7 +1717,7 @@ multiply CPU-time 373s -> 325s.
 sums, each computed independently twice; `mulToom3`'s `p1`/`pm1` had the same
 pattern once. Sharing them cut combination-phase time 7-11%.
 
-Two things were tried and **reverted**, which is worth recording because the
+Two things were **rejected**, which is worth recording because the
 first one was right about the target and wrong about everything else. A
 pooled allocator using one *global* free list with a mutex per size bucket
 was 3.4x *slower* -- a contended global lock is strictly worse than the
@@ -1823,9 +1849,9 @@ shape gets, so on hardware where that shape fails, every value came back an
 identical failure and "Best ..." was picked from noise -- it now gets the
 same verify-and-substitute treatment. `--tune` also now prints `[i/N]
 Finding best PARAM` progress through its ~20 kernel-option searches and
-`[shape i/N]` through its FFT-shape sweep, and every logged timing shows
-`FAILED (wrong residue -- not used)` inline instead of a bare sentinel
-number, with a `WARNING` line if an entire parameter's search came back all
+`[shape i/N]` through its FFT-shape sweep, and a failed timing is logged as
+`FAILED (wrong residue -- not used)` instead of a bare sentinel number,
+with a `WARNING` line if an entire parameter's search came back all
 failures. `-h`'s help text was also corrected to match: two working
 `--selftest=` modes (`extend`, `pp1`) were missing from its list, STAGES
 never mentioned P+1 at all, and the `noconfig`/`--bench`/`minexp=`/`maxexp=`
@@ -1840,7 +1866,7 @@ shapes that are structurally too imprecise for the exponent (an expected,
 harmless mismatch) with shapes that actually compute wrong results.
 
 **Runs now leave a log file.** `log()` (used throughout `--tune` and, as of
-this release, every job's outcome) has always written to stdout only:
+this release, every job's outcome) had always written to stdout only:
 `initLog()` — the call that opens its file half — was declared and defined
 but never actually invoked anywhere in this program, upstream included, so
 nothing was ever recorded once a console window closed. `initLog()` is now
@@ -2001,11 +2027,12 @@ this one's. Consequently:
 
 Turn it off with `extend = 0`, which now covers both stages.
 
-**New self-test** `--selftest=b2extend`: the seeded accumulator against exact CPU
-arithmetic, a real factor of M86255591 whose missing prime lies in the gap (and
-which is provably *not* found before the extension), and the rejection rules for
-foreign, stale or unfinished accumulators. `--selftest=stage2plan` additionally
-checks that two half-ranges cover exactly the primes one whole range would.
+**New self-test** `--selftest=b2extend`: the seeded accumulator against exact
+CPU arithmetic, a real factor of M86255591 whose missing prime lies in the gap
+(and which is provably *not* found before the extension), and the rejection
+rules for foreign, stale or unfinished accumulators. `--selftest=stage2plan`
+additionally checks that two half-ranges cover exactly the primes one whole
+range would.
 
 ## 1.0
 
@@ -2013,4 +2040,5 @@ First release. GPU P-1 with both stages, P+1 stage 1, automatic bound selection,
 checkpoint/resume, and PrimeNet-format JSON results.
 
 Ships as a prebuilt 64-bit Windows binary — statically linked CRT, OpenCL
-resolved from the driver at run time, so there is no toolchain or SDK to install.
+resolved from the driver at run time, so there is no toolchain or SDK to
+install.
