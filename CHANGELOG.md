@@ -180,6 +180,10 @@ what a reader would do:
 - `-h` still said to put the exponent in `config.txt`, which has refused it
   since 1.4, and that a bare `--tune` targets the exponent there; both now say
   `worktodo.txt`.
+- `config.txt` said `stages = both` would "always run stage 2". It forces
+  P-1's stage 2 only; P+1's stays its own model's call. `stages = 1` (or
+  `stage2 = no`) turns stage 2 off for both methods; the template and
+  `MANUAL.md` now say so.
 
 ### verified
 
@@ -251,11 +255,35 @@ let go while another program has it open, and of which of line and
   `b1` at startup, and its `--bounds` chose the bounds of each run. Every other
   run wrote the same result lines on both builds. A production-shaped entry
   wrote the same line as on the 1.9.11 build from before the change.
-- **A live PrimeNet assignment:** AutoPrimeNet 2.0.2 fetched a P-1 job
-  (B1=5000000, B2=150000000) and reported its result, which PrimeNet accepted.
-  It ran on the build before the lock fix, with both programs sharing
-  `worktodo.txt` and `results.txt` under the locks; the job's save files were
-  deleted and no lock or record file was left behind.
+- **AutoPrimeNet against a stand-in for PrimeNet:** AutoPrimeNet 2.0.2's own
+  code, unmodified, with its calls to PrimeNet answered by a stand-in, fetched
+  work and reported every result line. Each report carried the line's result
+  type, bounds, factors and assignment ID, and marked the assignment done --
+  for a P-1 no-factor result, that means AutoPrimeNet found the line already
+  gone from `worktodo.txt`. Each line was reported once, and the queue was
+  left empty. Covered: `Pfactor=`, `Pminus1=` and `Pplus1=` lines in
+  AutoPrimeNet's format, with and without known factors; factors found in
+  stage 1, in stage 2 and by P+1; P+1 runs 1-3 under `method = pm1`; an ID
+  that is real, `N/A`, `0` or missing, and a missing one that AutoPrimeNet
+  registered before the run; a stop in stage 2 and a restart; AutoPrimeNet's
+  loop mode beside a run with `wait_for_work`; and 47 report passes back to
+  back during four jobs. With a conflicting `config.txt`, the 1.9.11 build
+  from before the change reported work the line did not ask for, or less:
+  under `method = both` a `Pfactor=` line sent three P+1 reports under its
+  ID before the P-1 one, under `method = pp1` only P+1 reports; under
+  `stages = 1` or `stage2 = no` a `Pminus1=` line was reported with B2 = B1;
+  with `stage2_d = 630` a `Pminus1=` line with B1 = 200 failed and sent
+  nothing. The final build reported exactly the line's job each time. The
+  lock tests of 1.9.10 and of this release passed again on it, and
+  `--bounds` for a production-shaped `Pfactor=` line near the current
+  wavefront chose the same bounds and stage-2 shape on both builds.
+- **Two live PrimeNet assignments:** each time, AutoPrimeNet 2.0.2 fetched a
+  P-1 job (B1=5000000, B2=150000000) and reported its result, which PrimeNet
+  accepted. The first ran on the build before the lock fix, the second on the
+  final binary; after the second, the exponent's public status showed the
+  result and no open assignment. Both programs shared `worktodo.txt` and
+  `results.txt` under the locks; each job's save files were deleted, and no
+  `.lck` or record file was left behind.
 
 ## 1.9.10
 

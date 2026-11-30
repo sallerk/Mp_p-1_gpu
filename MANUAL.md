@@ -126,7 +126,7 @@ touch:
 | `results_file` | where result lines are appended — `results.txt` by default |
 | `factored_to` | trial-factoring depth already done, in bits. `auto` (default) is a flat 75; it cannot be 0, which the bounds model would read as "never trial factored" |
 | `b1`, `b2` | `auto`, or explicit bounds |
-| `stages` | `auto`, `both`, or `1` for stage 1 only. A `Pminus1=` or `Pplus1=` line's own B1/B2 decide for it instead |
+| `stages` | `auto`, `both`, or `1` for stage 1 only. `1` stops stage 2 for P-1 and P+1 alike; `both` forces only P-1's stage 2, and P+1's stays its own model's call. A `Pminus1=` or `Pplus1=` line's own B1/B2 decide for it instead |
 | `method` | `pm1`, `pp1`, or `both` (P+1 first, then P-1). The shipped config.txt sets `both`; the compiled-in value, used only when the key is absent, is `pm1`. An assignment line runs the method its keyword names instead |
 | `pp1_runs` | comma-separated P+1 run numbers, default `1,2,3`. Only 1, 2 and 3 exist: start `2/7`, `6/5`, and a random pair. A `Pplus1=` line's `nth_run` is capped the same way |
 | `bias` | what a factor is worth to you, in units of one PRP test. The same coefficient as PrimeNet's `tests_saved`; **a `Pfactor=` line's own `tests_saved` overrides this** for that entry (0 means "P-1 already done" and is treated as absent). 2.0 matches a first-time test and 1.0 a double-check. The shipped config.txt sets 2.0; the compiled-in value, used only when the key is absent, is 1.0 |
@@ -790,8 +790,9 @@ P-1's own measured stage-2 cost constants (same pairing geometry, same
 underlying multiply — see the comment above `choosePP1Bounds` in
 `src/Bounds.h`), but still shares P-1's `stage2_d`/`stage2_w` pairing *shape*
 — a GPU-memory budget decision (one T-table sized for whichever method needs
-the smaller B1), not a cost-model gap. `stages` still switches stage 2 off
-for both methods at once, for an entry without bounds of its own.
+the smaller B1), not a cost-model gap. `stages = 1` still switches stage 2
+off for both methods at once, for an entry without bounds of its own, while
+`stages = both` forces only P-1's stage 2: P+1's stays its model's call.
 Checkpointing and interrupted-walk resume work the same way as P-1's, per
 start:
 `pp1_<exponent>_b1_<B1>_n<num>d<den>.save` (stage 1, e.g. `_n2d7` for start

@@ -114,11 +114,12 @@ b2 = auto
 #    auto   (default) let the bounds model decide. It may still decline stage 2:
 #           on a small exponent at bias 1 a PRP test is cheap enough that P-1
 #           barely pays for itself, and a second stage does not earn its place.
-#    both   always run stage 2, even where the model would not choose it.
-#    1      stage 1 only. B1 is then optimised on its own, which makes it LARGER
-#           than it would be with a stage 2 following -- with no second stage
-#           there is nothing else to catch a near-miss, so it pays to push B1
-#           harder.
+#    both   always run P-1's stage 2, even where the model would not choose
+#           it. P+1's stage 2 stays its own model's call.
+#    1      stage 1 only, for P-1 and P+1 alike. B1 is then optimised on its
+#           own, which makes it LARGER than it would be with a stage 2
+#           following -- with no second stage there is nothing else to catch a
+#           near-miss, so it pays to push B1 harder.
 #
 #  `stages` counts stages, so 1 means stage 1 only and 2 means both. If you
 #  prefer a yes/no switch use `stage2 = yes | no | auto` instead; the two keys
