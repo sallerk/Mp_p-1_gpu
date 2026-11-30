@@ -244,8 +244,14 @@ bool loadConfig(const string& path, Config& cfg, string& err) {
     err = "stage2_w needs stage2_d as well: the window is measured in halves of D";
     return false;
   }
-  if (cfg.stage2D && cfg.stage2W && u64(cfg.stage2D) * cfg.stage2W / 2 > (cfg.b1 ? cfg.b1 : ~0ull)) {
-    err = "stage2_d * stage2_w / 2 must not exceed b1";
+  // A pinned shape must be able to pair against config.txt's own pinned b1
+  // whenever a stage 2 can run against it. stage2_w left unset is 1 -- the
+  // check used to skip that case, and the job then threw from inside stage 2,
+  // after stage 1. A line's own smaller B1 is not refused here: that job takes
+  // an automatic shape instead (planJob, main.cpp).
+  if (cfg.stage2D && cfg.stage2Mode != STAGE2_OFF
+      && u64(cfg.stage2D) * (cfg.stage2W ? cfg.stage2W : 1) / 2 > (cfg.b1 ? cfg.b1 : ~0ull)) {
+    err = "stage2_d * stage2_w / 2 must not exceed b1 (stage2_w counts as 1 when unset)";
     return false;
   }
   return true;

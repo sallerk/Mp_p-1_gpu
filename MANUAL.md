@@ -154,7 +154,9 @@ A bare exponent is this program's own shorthand: such an
 entry runs entirely under `config.txt`'s settings — `method`, `b1`/`b2`,
 `bias`, `factored_to`, `stages` and the rest — with only the exponent coming
 from the queue. An assignment line supplies some of those itself, and what it
-supplies wins, without exception; see the sections below.
+supplies wins, without exception; see the sections below. Two values count as
+not supplied, so `config.txt` fills them in: `tests_saved = 0`, and a
+`sieve_depth` or `Pplus1=` `how_far_factored` outside 1–127 or not a number.
 
 **The assignment keyword picks the method.** A `Pfactor=` or `Pminus1=` line
 runs P-1 and only P-1; a `Pplus1=` line runs P+1 and only P+1 — whatever
@@ -210,10 +212,12 @@ That B1/B2 is used as-is whenever present. A `Pfactor=` line or a bare
 exponent has none to honour, and falls back to `config.txt`'s own `b1`/`b2`
 (auto by default) exactly as before. Either way, the entry's exponent,
 trial-factoring depth (`Pfactor=`'s and `Pplus1=`'s `how_far_factored`, or
-`Pminus1=`'s `sieve_depth`, when present — it wins over `factored_to` in
-config.txt, explicit or not, because it is per-exponent where the config
-value is one number for the whole queue), assignment ID, and known factors
-are always taken from the line.
+`Pminus1=`'s `sieve_depth`, when present and within 1–127 — it wins over
+`factored_to` in config.txt, explicit or not, because it is per-exponent where
+the config value is one number for the whole queue), assignment ID, and known
+factors are always taken from the line. A `sieve_depth` or `Pplus1=`
+`how_far_factored` outside 1–127, or not a number, counts as absent;
+`Pfactor=` refuses one.
 An assignment ID and known factors, when present, are echoed back into
 `results.txt` (see **Results**, below) so AutoPrimeNet's own upload step
 sees what it expects.
@@ -356,7 +360,12 @@ end up in `results.txt` as claims about M_p:
   cannot walk primes at or below `w*D/2`. Below that the job is impossible
   rather than merely small, so the line is refused as it is read instead of
   throwing once stage 1 has already run to completion. The same floor applies
-  to an explicit `b1` in `config.txt` whenever a stage 2 is going to run.
+  to an explicit `b1` in `config.txt` whenever a stage 2 is going to run. A
+  `stage2_d`/`stage2_w` pinned in `config.txt` raises the floor to its own
+  `w*D/2` (`stage2_w` left on auto counts as 1): `config.txt`'s own `b1` below
+  it is refused at startup, while a line whose B1 is below it sets the pinned
+  shape aside for that entry, which uses the automatic shape and says so. Until
+  1.9.11 such a line ran stage 1 and then failed in stage 2, on every restart.
 
 A known factor that the run rediscovers — and it will rediscover it every
 time, since a listed factor's `k` is B1-smooth by construction — is reported
@@ -387,13 +396,16 @@ needed. What "finished" means, and what happens otherwise:
 
 `--bounds` and `--tune` read the queue's first entry (without consuming it)
 to know which exponent to scope themselves to, the same role `config.txt`'s
-`exponent` key used to play. They apply the rest of the entry exactly as the
-run does — its bounds, trial-factoring depth, `tests_saved`, method and
-`nth_run` — so they report on the job's own values rather than the same
-exponent under `config.txt`'s; a `Pplus1=` line gets its P+1 section, for its
-one run. Until 1.9.11 the method and `nth_run` were left out. With `b1`/`b2`
-pinned, `--bounds` says so and skips the tolerance sweep, which cannot mean
-anything when there is only one candidate.
+`exponent` key used to play. `--tune` uses nothing else from it. `--bounds`
+applies the rest of the entry exactly as the run does — its bounds,
+trial-factoring depth, `tests_saved`, method and `nth_run` — and plans the job
+with the run's own code, so it shows what the job will run: a P-1 survey only
+when the entry runs P-1 (a `Pplus1=` line gets its P+1 section alone, for its
+one run), B1 surveyed alone under `stages = 1`, and the forced stage 2 of
+`stages = both`. Until 1.9.11 it left out the method and `nth_run`, printed a
+P-1 survey for every entry, and ignored `stages`. With `b1`/`b2` pinned,
+`--bounds` says so and skips the tolerance sweep, which cannot mean anything
+when there is only one candidate.
 
 ## Command line
 
@@ -694,11 +706,12 @@ Runs checkpoint automatically and resume when restarted. Ctrl-C is safe.
 Completed work is reused rather than repeated, so raising a bound costs only the
 difference:
 
-- **raise `b1`** — a completed smaller B1 is extended to the new one; the saving
-  is exactly `oldB1 / newB1` of the squarings.
-- **raise `b2`** — a completed stage 2 leaves its accumulator behind, and the
-  next run walks only `(oldB2, newB2]`. The pairing shape may differ between the
-  two; nothing about the accumulator requires it to match.
+- **raise B1** (`b1`, or a line's own) — a completed smaller B1 is extended to
+  the new one; the saving is exactly `oldB1 / newB1` of the squarings.
+- **raise B2** (`b2`, or a line's own) — a completed stage 2 leaves its
+  accumulator behind, and the next run walks only `(oldB2, newB2]`. The
+  pairing shape may differ between the two; nothing about the accumulator
+  requires it to match.
 
 So the sensible way to work an exponent is to start at modest bounds and raise
 them if nothing turns up. That needs the earlier run's save files, which since

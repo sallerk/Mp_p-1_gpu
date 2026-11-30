@@ -82,6 +82,14 @@ WHAT THE LINE OVERRIDES
                        or a Pminus1= line's sieve_depth, when in range.
     bias               from a Pfactor= line's tests_saved, when non-zero.
     pp1_runs           a Pplus1= line's nth_run replaces the whole list.
+    stage2_d/stage2_w  a pinned pairing shape that cannot pair against a
+                       Pminus1= or Pplus1= line's B1 (w*D/2 above it) is set
+                       aside for that entry, which uses the automatic shape
+                       and says so.
+
+  Two values count as not given, so config.txt fills them in: tests_saved 0,
+  and a sieve_depth or Pplus1= how_far_factored outside 1..127 or not a
+  number. (Pfactor= refuses a how_far_factored outside 1..127.)
 
 
 MINIMUM EXPONENT: 786433

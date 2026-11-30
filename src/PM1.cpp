@@ -1040,8 +1040,10 @@ PM1Stage2Result runPM1Stage2(Gpu& gpu, const Config& cfg, const Words& stage1Res
         // Covers more than was asked for. Using it would mean reporting a B2
         // this run did not request, so it is left alone and merely mentioned.
         if (usable) {
-          printf("  [%s stage 2 GPU] note: %s already covers B2=%llu -- raise b2 to reuse it\n",
-                 ph(4), path.c_str(), (unsigned long long) cand);
+          // "a larger B2", not "raise b2": the B2 may be a line's own, which
+          // config.txt's b2 does not touch.
+          printf("  [%s stage 2 GPU] note: %s already covers B2=%llu -- a larger B2"
+                 " would reuse it\n", ph(4), path.c_str(), (unsigned long long) cand);
         }
         continue;
       }

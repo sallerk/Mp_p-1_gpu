@@ -9,8 +9,8 @@ lets go of is gone at once even while another program has it open, and an
 assignment line now always wins over `config.txt`.** No arithmetic changed:
 residues are identical to 1.9.10's, and so is the `results.txt` line of every
 run both versions make, apart from the version and timestamp. What changed is
-which runs two kinds of entry get; see "an assignment line now always wins
-over config.txt" below.
+which runs some entries get, and what `--bounds` shows; see "an assignment
+line now always wins over config.txt" below.
 
 ### a kernel that failed to compile aborted the program
 
@@ -101,7 +101,7 @@ ends, Windows still removes its lock, and on a drive without POSIX deletes
 ### an assignment line now always wins over config.txt
 
 1.9.6 to 1.9.10 said so -- "THE LINE WINS over config.txt, without exception"
--- but two settings still beat the line:
+-- but three settings still beat the line:
 
 - **`method` on a `Pfactor=` line.** 1.9.3 made `Pminus1=` and `Pplus1=` run
   only the method they name, but left `Pfactor=` following `config.txt`'s
@@ -116,11 +116,22 @@ ends, Windows still removes its lock, and on a drive without POSIX deletes
   The line's own B1/B2 now decide: stage 2 runs exactly when B2 is above B1,
   whatever `stages` says. The other direction already held -- a line asking
   for B1 alone ran stage 1 alone even with `stages = both`.
+- **A `stage2_d`/`stage2_w` pinned in `config.txt`** that cannot pair against
+  a line's B1 (`w*D/2` above it). The pinned shape was never shrunk, so the
+  job ran stage 1, then failed in stage 2 -- and again on every restart. Such
+  an entry now sets the pinned shape aside, uses the automatic one, and says
+  so. `config.txt`'s own `b1` below a pinned shape is still refused at
+  startup, now also when `stage2_w` is left unset (it counts as 1) -- that
+  case had slipped past the check and failed the same way -- and no longer
+  under `stages = 1`, where no stage 2 runs against it.
 
-Nothing changes for a `config.txt` with `method = pm1` and `stages` at `auto`
-or `both`. Where a line carries no value, `config.txt` still fills it in: a
-`Pfactor=` line has no bounds, so `b1`, `b2` and `stages` apply to it, and a
-bare exponent runs entirely on `config.txt`.
+No run changes for a `config.txt` with `method = pm1`, `stages` at `auto` or
+`both`, and the stage-2 shape on `auto`. Where a line carries no value,
+`config.txt` still fills it in: a `Pfactor=` line has no bounds, so `b1`, `b2`
+and `stages` apply to it, and a bare exponent runs entirely on `config.txt`.
+Two line values count as not given: `tests_saved = 0`, and a `sieve_depth` or
+`Pplus1=` `how_far_factored` outside 1-127 or not a number. That was already
+so; the docs now say it where they say the line wins.
 
 The rule now lives in one function, `applyEntry`, which the queue and the
 `--bounds`/`--tune` peek both call; the peek used to copy only part of it, and
@@ -128,11 +139,24 @@ left out the line's method and `nth_run`. A note at the start of a job says
 when the line overrules `method` or `stages`. The method note used to print
 for every `Pminus1=` and `Pplus1=` line, even when `method` agreed with it.
 
-The tests missed both cases because the acceptance matrix pins `method = pm1`
-and `stages = both`, the two values under which neither conflict can show. A
-new matrix scenario, `override`, runs every line type under `method = both`
-and `stages = 1`, and a new self-test section sets each line value against a
-conflicting `config.txt` value.
+`--bounds` now plans the job with the run's own code (`planJob`), so it shows
+what the job will run: a P-1 survey only when the entry runs P-1, B1 surveyed
+alone under `stages = 1`, and the forced stage 2 of `stages = both` on its
+"chosen" line. It used to print a P-1 survey for every entry, a P+1-only one
+included, and to ignore `stages` -- under `stages = 1` it showed a B1 the run
+would not use, and under `stages = both` it could leave out the stage 2 the
+run forces. `--tune` takes only the exponent from the entry. And a stage-2
+save that covers more than a job's B2 is now mentioned with "a larger B2 would
+reuse it" instead of "raise b2": the B2 may be a line's own, which
+`config.txt`'s `b2` does not touch.
+
+The tests missed the first two because the acceptance matrix pins `method =
+pm1` and `stages = both`, the two values under which neither conflict can
+show. A new matrix scenario, `override`, runs every line type under `method =
+both` and `stages = 1`, and a new self-test section sets each line value
+against a conflicting `config.txt` value. The pinned shape, and `--bounds`,
+turned up when each claim made for the rule was tested on its own (see
+"verified").
 
 ### documentation corrected
 
@@ -209,6 +233,24 @@ let go while another program has it open, and of which of line and
   line under `method = pm1` now shows its P+1 bounds. The new `override`
   matrix scenario fails on the earlier build (11 result lines for 8) and
   passes on this one; `accept` passes, all 70 lines and 63 refusals.
+- **Each claim made for that rule, case by case:** 58 cases at M1000003 and 8
+  checks across them, on an interim 1.9.11 build with only the `method` and
+  `stages` fixes, and on the final one. Under each `method`, a `Pfactor=` line
+  ran P-1 alone; under each `stages` or `stage2` setting, a `Pminus1=` or
+  `Pplus1=` line with B2 above B1 ran its stage 2 -- also when `config.txt`
+  was changed between a stop and the restart. In one queue no entry's values
+  carried into the next, also for lines appended under `wait_for_work`. The
+  interim build failed where its code said it would. With `stage2_d = 630`, a
+  `Pminus1=` or `Pplus1=` line with B1 = 200 ran stage 1, then ended with
+  `FAILED: stage 2: w*D/2 must not exceed B1`, and so did a `b1 = 500` under
+  `stage2_d = 2310` with `stage2_w` unset. Its `--bounds` printed a P-1 survey
+  for a `Pplus1=` line, and chose bounds the run did not use: B1=40000
+  B2=800000 under `stages = 1`, where the run used B1=100000 alone, and
+  B1=20000 alone under `stages = both`, where the run added B2=600000. The
+  final binary ran those lines' stage 2 with the automatic shape, refused that
+  `b1` at startup, and its `--bounds` chose the bounds of each run. Every other
+  run wrote the same result lines on both builds. A production-shaped entry
+  wrote the same line as on the 1.9.11 build from before the change.
 - **A live PrimeNet assignment:** AutoPrimeNet 2.0.2 fetched a P-1 job
   (B1=5000000, B2=150000000) and reported its result, which PrimeNet accepted.
   It ran on the build before the lock fix, with both programs sharing

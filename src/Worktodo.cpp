@@ -2259,6 +2259,21 @@ int runWorktodoTests() {
     applyEntry(cfg, autoTf, e);
     result(zeroSaved && ok && cfg.factoredTo == DEFAULT_FACTORED_TO,
            "W7 tests_saved 0 leaves config.txt's bias; factored_to = auto falls to the default");
+
+    // The other value that counts as not given: a sieve_depth (or a Pplus1=
+    // line's how_far_factored) outside 1..127 or not a number. The line is
+    // still accepted, and config.txt's factored_to fills in.
+    bool notGiven = true;
+    for (const char* line : {"Pminus1=1,2,4444091,-1,100000,3000000,0",
+                             "Pminus1=1,2,4444091,-1,100000,3000000,128",
+                             "Pminus1=1,2,4444091,-1,100000,3000000,abc",
+                             "Pplus1=1,2,4444091,-1,100000,3000000,1,200"}) {
+      notGiven = load1(line, e) && notGiven;
+      applyEntry(cfg, configured, e);
+      notGiven = notGiven && cfg.factoredTo == 70;
+    }
+    result(notGiven, "W8 a TF depth outside 1..127, or not a number, counts as not given:"
+                     " config.txt's factored_to");
   }
 
   filesystem::remove(TEST_FILE);

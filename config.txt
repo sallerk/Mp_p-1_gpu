@@ -165,7 +165,8 @@ pp1_runs = 1,2,3
 #  how_far_factored, or a Pminus1= line's sieve_depth, is used instead for that
 #  entry -- it is per-exponent and current, where this is one number for the
 #  whole queue. The value here applies to a bare exponent, and to any line that
-#  omits its own.
+#  omits its own -- a sieve_depth or Pplus1= how_far_factored outside 1..127,
+#  or not a number, counts as omitted.
 # ---------------------------------------------------------------------------
 factored_to = auto
 
@@ -406,6 +407,12 @@ bounds_tolerance = 0.05
 #
 #  The cost is memory: the T_j table holds phi(D)*w/2 full residues on the GPU.
 #  'auto' measures free VRAM and picks the best shape that fits.
+#
+#  A pinned shape needs w*D/2 at or below the B1 that stage 2 runs against
+#  (stage2_w left on auto counts as 1). A b1 set here below that is refused
+#  at startup, unless stages = 1, when no stage 2 runs against it. A worktodo
+#  line's own smaller B1 is not refused: that entry sets the pinned shape
+#  aside, uses the automatic one, and says so.
 # ---------------------------------------------------------------------------
 stage2_d = auto
 stage2_w = auto

@@ -82,7 +82,11 @@ struct Config {
   int stage2Mode = STAGE2_AUTO; // stages = auto | both | 1
 
   // Pairing shape for stage 2. 0 == auto, sized to free GPU memory. A larger d
-  // or window pairs more primes per multiply but needs more T_j buffers.
+  // or window pairs more primes per multiply but needs more T_j buffers. A
+  // pinned shape must have w*d/2 <= the B1 stage 2 runs against: loadConfig
+  // refuses one above a b1 set here (when a stage 2 can run), and a job whose
+  // B1 -- a line's own, or an auto choice -- is below it uses the automatic
+  // shape instead (planJob, main.cpp).
   u32 stage2D = 0;
   u32 stage2W = 0;
 

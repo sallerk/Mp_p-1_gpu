@@ -190,7 +190,8 @@ ResolvedBounds resolveBounds(const WorktodoEntry& entry, u64 configuredB1, u64 c
 // and the entry's identity: exponent, AID, known factors, B2_start. Every one
 // of those fields is set afresh from `configured` or the line, never left
 // over from the previous entry. The queue loop and the --bounds/--tune peek
-// both call this, so the two describe the same job.
+// both call this, so both work from the same settings (and --bounds then plans
+// with the run's own code, planJob in main.cpp).
 void applyEntry(Config& cfg, const Config& configured, const WorktodoEntry& entry);
 
 // Self-test: round-trip parsing (bare entries, Pfactor=/Pminus1= assignments,

@@ -493,6 +493,17 @@ Bounds chooseBounds(double exponent, u32 factoredTo, double bias,
   return best;
 }
 
+Bounds chooseJobBounds(double exponent, u32 factoredTo, double bias,
+                       const CostModel& cost, u64 fixedB1, u64 fixedB2,
+                       bool allowStage2, bool forceStage2) {
+  Bounds b = chooseBounds(exponent, factoredTo, bias, cost, fixedB1, fixedB2, allowStage2);
+  // stages = both forces a stage 2 even where the model would decline one.
+  if (allowStage2 && forceStage2 && b.b2 <= b.b1) {
+    b = chooseBounds(exponent, factoredTo, bias, cost, b.b1, fixedB2 ? fixedB2 : b.b1 * 30, true);
+  }
+  return b;
+}
+
 Bounds choosePP1Bounds(double exponent, u32 factoredTo, double bias,
                        const CostModel& cost, u32 nSeeds,
                        u64 fixedB1, u64 fixedB2, bool allowStage2) {
@@ -587,9 +598,10 @@ Bounds choosePP1Bounds(double exponent, u32 factoredTo, double bias,
 // this model is very flat, and a flat optimum is exactly the case where a single
 // recommended pair tells you nothing useful -- so show the neighbourhood.
 void printBoundsSurface(double exponent, u32 factoredTo, double bias,
-                        const CostModel& cost, u64 fixedB1, u64 fixedB2) {
+                        const CostModel& cost, u64 fixedB1, u64 fixedB2,
+                        bool allowStage2, bool forceStage2, const Bounds& chosen) {
   const bool pinned = fixedB1 || fixedB2;
-  const Bounds best = chooseBounds(exponent, factoredTo, bias, cost, fixedB1, fixedB2);
+  const Bounds& best = chosen;
   printf("M%.0f, trial-factored to %u bits, bias %.2f\n", exponent, factoredTo, bias);
   printf("cost model: stage-1 iter %.2f, stage-2 mul %.2f x a squaring, "
          "%.3f muls/prime, gcd %.0f iters\n\n",
@@ -600,29 +612,41 @@ void printBoundsSurface(double exponent, u32 factoredTo, double bias,
            "explored -- not what this job runs. The pinned bounds are on the\n"
            "\"chosen\" line beneath it.\n\n");
   }
+  if (!allowStage2) {
+    printf("stages = 1: no stage 2 runs, so B1 is surveyed alone -- the same way\n"
+           "the run chooses it.\n\n");
+  }
   printf("  %-8s %-8s  %-9s  %-9s  %-9s  %s\n",
          "B1", "B2", "P(factor)", "work", "cost", "");
   printf("  %-8s %-8s  %-9s  %-9s  %-9s  %s\n",
          "", "", "", "(PRP=1)", "(PRP=1)", "");
 
   static const double B1S[] = {0.1e6, 0.2e6, 0.3e6, 0.5e6, 0.8e6, 1.2e6, 2e6, 3e6, 5e6};
+  const std::vector<double> ratios = allowStage2 ? std::vector<double>{10.0, 30.0, 60.0, 100.0}
+                                                 : std::vector<double>{1.0};
   for (double b1 : B1S) {
-    for (double r : {10.0, 30.0, 60.0, 100.0}) {
+    for (double r : ratios) {
       const double b2 = b1 * r;
+      const bool haveS2 = b2 > b1;
       double p1 = 0, p2 = 0;
       pm1Prob(exponent, factoredTo, b1, b2, p1, p2);
+      if (!haveS2) { p2 = 0; }
 
       const double iters1 = 1.4427 * b1;
       const double work1 = iters1 * cost.p1IterCost + cost.gcdIters;
-      const double work2 = nPrimesBetween(b1, b2) * cost.mulsPerPrime * cost.s2MulCost
-                         + cost.gcdIters;
+      const double work2 =
+          haveS2 ? nPrimesBetween(b1, b2) * cost.mulsPerPrime * cost.s2MulCost + cost.gcdIters
+                 : 0.0;
       const double bonus = (bias - 1) * exponent;
       const double expected = work1 + p2 * (work2 / 2)
                             + (1 - p1 - p2) * (work2 + exponent + bonus);
 
       const bool isBest = (u64(b1) == best.b1 && u64(b2) == best.b2);
-      printf("  %-8.2fM %-8.0fM  %8.3f%%  %9.3f  %9.4f  %s\n",
-             b1 / 1e6, b2 / 1e6, (p1 + p2) * 100,
+      char b2col[24];
+      if (haveS2) { snprintf(b2col, sizeof(b2col), "%-8.0fM", b2 / 1e6); }
+      else        { snprintf(b2col, sizeof(b2col), "%-9s", "-"); }
+      printf("  %-8.2fM %s  %8.3f%%  %9.3f  %9.4f  %s\n",
+             b1 / 1e6, b2col, (p1 + p2) * 100,
              (work1 + work2) / exponent, expected / exponent,
              isBest ? "<-- chosen" : "");
     }
@@ -650,9 +674,11 @@ void printBoundsSurface(double exponent, u32 factoredTo, double bias,
   for (double tol : {0.0, 0.02, 0.05, 0.10, 0.20, 0.40}) {
     CostModel c2 = cost;
     c2.tolerance = tol;
-    const Bounds b = chooseBounds(exponent, factoredTo, bias, c2);
+    const Bounds b = chooseJobBounds(exponent, factoredTo, bias, c2, 0, 0,
+                                     allowStage2, forceStage2);
     char bb[48];
-    snprintf(bb, sizeof(bb), "B1=%.2fM B2=%.0fM", b.b1 / 1e6, b.b2 / 1e6);
+    if (b.b2 > b.b1) { snprintf(bb, sizeof(bb), "B1=%.2fM B2=%.0fM", b.b1 / 1e6, b.b2 / 1e6); }
+    else             { snprintf(bb, sizeof(bb), "B1=%.2fM, no stage 2", b.b1 / 1e6); }
     printf("  %-10.2f  %-22s  %8.3f%%  %9.3f%s\n", tol, bb, b.prob() * 100,
            (b.workStage1 + b.workStage2) / exponent,
            fabs(tol - cost.tolerance) < 1e-9 ? "   <-- configured" : "");

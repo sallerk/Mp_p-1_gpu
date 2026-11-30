@@ -130,6 +130,16 @@ Bounds choosePP1Bounds(double exponent, u32 factoredTo, double bias,
                        u64 fixedB1 = 0, u64 fixedB2 = 0,
                        bool allowStage2 = true);
 
+// The P-1 bounds a JOB runs at under its stage policy: chooseBounds with stage
+// 2 allowed unless `stages = 1` (allowStage2), and -- for `stages = both`
+// (forceStage2) -- a stage 2 forced where the model declined one: B2 = fixedB2,
+// or 30 x B1 when that is auto. One place for the policy: the job driver,
+// --bounds' "chosen" line and its tolerance sweep all call this, so --bounds
+// shows what the job runs.
+Bounds chooseJobBounds(double exponent, u32 factoredTo, double bias,
+                       const CostModel& cost, u64 fixedB1, u64 fixedB2,
+                       bool allowStage2, bool forceStage2);
+
 // There was a chooseB1() here carrying gpuowl's MERGED cost model, in which
 // stage-1 squarings are credited against the PRP test that follows because
 // gpuowl runs P-1 inside the PRP chain. This program does not merge, so that
@@ -145,7 +155,11 @@ double nPrimesBetween(double b1, double b2);
 // --selftest=bounds. Returns 0 on success.
 int runBoundsTests();
 
-// --bounds <exponent> [tf] [bias]: print the cost/probability surface around the
-// automatic choice, so the choice can be judged rather than taken on trust.
+// --bounds: print the cost/probability surface around the automatic choice, so
+// the choice can be judged rather than taken on trust. `chosen` is the job's
+// own P-1 bounds (chooseJobBounds, via the driver's plan) -- printed as such,
+// not recomputed here. allowStage2/forceStage2 are the job's stage policy, as
+// chooseJobBounds takes them: with stage 2 off, the survey is of B1 alone.
 void printBoundsSurface(double exponent, u32 factoredTo, double bias,
-                        const CostModel& cost, u64 fixedB1 = 0, u64 fixedB2 = 0);
+                        const CostModel& cost, u64 fixedB1, u64 fixedB2,
+                        bool allowStage2, bool forceStage2, const Bounds& chosen);

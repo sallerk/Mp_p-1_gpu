@@ -443,6 +443,109 @@ void applyTunedOptions(Args& args, u32 E) {
 
 } // namespace
 
+// A job's stage-2 shape and each method's bounds, decided in ONE place: the job
+// driver below and --bounds both call this, so --bounds reports the bounds the
+// job will actually run at. `cost` arrives with gcdIters and tolerance set;
+// this sets its mulsPerPrime to the final shape's. Throws on a B1 that no
+// pairing shape can run a stage 2 against. cfg must already hold the entry's
+// settings (applyEntry): a line's own B1/B2 arrive pinned, with stage2Mode
+// auto, so the line's B2 alone decides whether stage 2 runs.
+struct JobPlan {
+  Stage2Shape shape;
+  Bounds pm1, pp1;
+  bool pm1Stage2 = false, pp1Stage2 = false;
+  // The muls/prime the bounds were chosen under -- the first shape's. A shape
+  // shrunk afterwards changes cost.mulsPerPrime but not the bounds, so --bounds
+  // surveys under this one, to agree with its own "chosen" line.
+  double chooseMulsPerPrime = 0;
+  // config.txt's stage2_d/stage2_w, when they cannot pair against the B1 this
+  // job's stage 2 runs against: the job uses an automatic shape instead, and
+  // says so. d == 0 when nothing was set aside.
+  Stage2Shape pinnedSetAside{0, 0};
+  u64 pinnedTooBigFor = 0;     // the B1 the pinned shape could not pair against
+};
+
+static JobPlan planJob(const Config& cfg, int deviceOverride, u64 residueBytes, CostModel& cost) {
+  JobPlan p;
+  p.shape = pickStage2Shape(cfg, deviceOverride, residueBytes, cfg.b1 ? cfg.b1 : 100000);
+  cost.mulsPerPrime = buildStage2Plan(1000000, 4000000, p.shape.d, p.shape.w).mulsPerPrime();
+  p.chooseMulsPerPrime = cost.mulsPerPrime;
+
+  // Whether ANY active method wants a stage 2 considered at all -- this has
+  // to be method-agnostic, not just P-1's own: a pure `method = pp1` run has
+  // cfg.doPM1 == false, and chooseBounds's allowStage2 argument decides whether
+  // bounds.b2 gets a non-trivial value in the first place. Gating that on P-1
+  // alone would silently keep bounds.b2 == bounds.b1 forever for a P+1-only
+  // job, no matter what `b2` or `stages` say. chooseJobBounds also carries
+  // stages = both's forced stage 2.
+  const bool wantAnyStage2 = cfg.stage2Mode != STAGE2_OFF && (cfg.doPM1 || cfg.doPP1);
+  p.pm1 = chooseJobBounds(cfg.exponent, cfg.factoredTo, cfg.bias, cost, cfg.b1, cfg.b2,
+                          wantAnyStage2, cfg.stage2Mode == STAGE2_ON);
+  p.pm1Stage2 = cfg.doPM1 && cfg.stage2Mode != STAGE2_OFF && p.pm1.b2 > p.pm1.b1;
+
+  // P+1's own bounds: q+1's smoothness target is different from P-1's q-1
+  // (see pp1Prob's own comment in Bounds.cpp), so reusing P-1's B1 or B2
+  // here would optimise the wrong quantity. The pairing SHAPE (D, w,
+  // T-table sizing) is still shared -- that's a GPU-memory budget decision,
+  // not a cost-model gap, and splitting it would double VRAM use for both
+  // methods running at once. `stages = 1` still means "no stage 2 for
+  // either method," a single consistent switch (wantAnyStage2 above) -- for an
+  // entry without bounds of its own. A line's own B1/B2 set stage2Mode to auto
+  // (applyEntry), so its B2 decides.
+  p.pp1 = choosePP1Bounds(cfg.exponent, cfg.factoredTo, cfg.bias, cost,
+                          u32(cfg.pp1Runs.size()), cfg.b1, cfg.b2, wantAnyStage2);
+  p.pp1Stage2 = cfg.doPP1 && cfg.stage2Mode != STAGE2_OFF && p.pp1.b2 > p.pp1.b1;
+
+  // See STAGE2_MIN_B1. The smallest pairing shape cannot walk primes at or
+  // below w*D/2 = 105, and buildStage2Plan says so by throwing -- from inside
+  // stage 2, which is to say after stage 1 has already run to completion, and
+  // again on every restart because the entry is still queued. Worktodo.cpp
+  // refuses an assigned B1 under that floor when it parses the line; this is
+  // the same refusal for config.txt's own b1, and for P+1's B1, which comes
+  // from a different model and so has to be checked separately. Auto-chosen
+  // bounds never come near it (the candidate ladder starts at 10000), so this
+  // can only fire on a b1 someone pinned by hand.
+  if ((p.pm1Stage2 && p.pm1.b1 < STAGE2_MIN_B1) || (p.pp1Stage2 && p.pp1.b1 < STAGE2_MIN_B1)) {
+    const u64 tooSmall = p.pm1Stage2 && p.pm1.b1 < STAGE2_MIN_B1 ? p.pm1.b1 : p.pp1.b1;
+    throw std::runtime_error(
+        "B1 = " + std::to_string(tooSmall) + " is below " + std::to_string(STAGE2_MIN_B1)
+        + ", the smallest B1 stage 2 can pair against -- raise b1, or set stages = 1");
+  }
+
+  // The shape above was sized against a GUESS (cfg.b1, or 100000 when b1 is
+  // auto) because the real B1s aren't known until chooseBounds/choosePP1Bounds
+  // run, and those need the shape's mulsPerPrime first. A small exponent or
+  // a low bias/factoredTo can auto-pick a real B1 well under that guess, and a
+  // line can name a small B1 of its own -- and buildStage2Plan refuses to run
+  // stage 2 when w*D/2 exceeds B1 (every prime in range must exceed it, see
+  // Stage2Plan.cpp). Shrink the shape to fit whichever real B1 is smallest
+  // among the methods that will actually run stage 2 against it.
+  //
+  // A shape pinned in config.txt (stage2_d/stage2_w) is kept whenever it fits.
+  // When it cannot pair against this job's B1, the job takes the automatic
+  // shape instead and says so: until 1.9.11 the pin was never overridden, so
+  // such a job threw from inside stage 2 -- after stage 1 had run, and again on
+  // every restart -- and config.txt beat the line's own B1. config.txt's own
+  // pinned b1 cannot get here: loadConfig refuses it against a pinned shape.
+  if (p.pm1Stage2 || p.pp1Stage2) {
+    u64 minStageB1 = ~0ull;
+    if (p.pm1Stage2) { minStageB1 = std::min(minStageB1, p.pm1.b1); }
+    if (p.pp1Stage2) { minStageB1 = std::min(minStageB1, p.pp1.b1); }
+    if (u64(p.shape.d) * p.shape.w / 2 > minStageB1) {
+      Config unpinned = cfg;
+      if (cfg.stage2D) {
+        p.pinnedSetAside = p.shape;
+        p.pinnedTooBigFor = minStageB1;
+        unpinned.stage2D = 0;
+        unpinned.stage2W = 0;
+      }
+      p.shape = pickStage2Shape(unpinned, deviceOverride, residueBytes, minStageB1);
+      cost.mulsPerPrime = buildStage2Plan(1000000, 4000000, p.shape.d, p.shape.w).mulsPerPrime();
+    }
+  }
+  return p;
+}
+
 // Runs one exponent's full job -- FFT/bounds selection through P+1/P-1
 // stage 1 and (if warranted) stage 2 -- and returns 0 (done, whether or not
 // a factor turned up), 1 (interrupted; nothing more to do until relaunched),
@@ -529,80 +632,17 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
   // depends on the -use INPLACE/PAD options. Budgeting with the Word size
   // would over-commit by half and could exhaust VRAM mid-walk.
   const u64 residueBytes = gpu->stage2BufferBytes();
-  Stage2Shape shape = pickStage2Shape(cfg, deviceOverride, residueBytes, cfg.b1 ? cfg.b1 : 100000);
-  cost.mulsPerPrime = buildStage2Plan(1000000, 4000000, shape.d, shape.w).mulsPerPrime();
 
-  // Whether ANY active method wants a stage 2 considered at all -- this has
-  // to be method-agnostic, not just P-1's own wantStage2 below: a pure
-  // `method = pp1` run has cfg.doPM1 == false, and chooseBounds's
-  // allowStage2 argument decides whether bounds.b2 gets a non-trivial value
-  // in the first place. Gating that on P-1 alone would silently keep
-  // bounds.b2 == bounds.b1 forever for a P+1-only job, no matter what `b2`
-  // or `stages` say.
-  const bool wantAnyStage2 = cfg.stage2Mode != STAGE2_OFF && (cfg.doPM1 || cfg.doPP1);
-  const bool wantStage2 = cfg.doPM1 && cfg.stage2Mode != STAGE2_OFF;
-  Bounds bounds = chooseBounds(cfg.exponent, cfg.factoredTo, cfg.bias, cost,
-                               cfg.b1, cfg.b2, wantAnyStage2);
-  // stages = both forces a stage 2 even where the model would decline one.
-  if (wantAnyStage2 && cfg.stage2Mode == STAGE2_ON && bounds.b2 <= bounds.b1) {
-    bounds = chooseBounds(cfg.exponent, cfg.factoredTo, cfg.bias, cost,
-                          bounds.b1, cfg.b2 ? cfg.b2 : bounds.b1 * 30, true);
-  }
-
-  u64 b1 = bounds.b1;
-  const bool runStage2 = wantStage2 && bounds.b2 > bounds.b1;
-
-  // P+1's own bounds: q+1's smoothness target is different from P-1's q-1
-  // (see pp1Prob's own comment in Bounds.cpp), so reusing P-1's B1 or B2
-  // here would optimise the wrong quantity. The pairing SHAPE (D, w,
-  // T-table sizing) is still shared -- that's a GPU-memory budget decision,
-  // not a cost-model gap, and splitting it would double VRAM use for both
-  // methods running at once. `stages = 1` still means "no stage 2 for
-  // either method," a single consistent switch (wantAnyStage2 above) -- for an
-  // entry without bounds of its own. A line's own B1/B2 set stage2Mode to auto
-  // (applyEntry), so its B2 decides.
-  const Bounds pp1Bounds = choosePP1Bounds(cfg.exponent, cfg.factoredTo, cfg.bias, cost,
-                                           u32(cfg.pp1Runs.size()), cfg.b1, cfg.b2,
-                                           wantAnyStage2);
+  // The stage-2 shape and both methods' bounds -- planJob, which --bounds
+  // calls too, so the two cannot disagree.
+  const JobPlan plan = planJob(cfg, deviceOverride, residueBytes, cost);
+  const Stage2Shape shape = plan.shape;
+  const Bounds bounds = plan.pm1;
+  const u64 b1 = bounds.b1;
+  const bool runStage2 = plan.pm1Stage2;
+  const Bounds pp1Bounds = plan.pp1;
   const u64 pp1B1 = pp1Bounds.b1;
-  const bool wantPp1Stage2 = cfg.doPP1 && cfg.stage2Mode != STAGE2_OFF && pp1Bounds.b2 > pp1B1;
-
-  // See STAGE2_MIN_B1. The smallest pairing shape cannot walk primes at or
-  // below w*D/2 = 105, and buildStage2Plan says so by throwing -- from inside
-  // stage 2, which is to say after stage 1 has already run to completion, and
-  // again on every restart because the entry is still queued. Worktodo.cpp
-  // refuses an assigned B1 under that floor when it parses the line; this is
-  // the same refusal for config.txt's own b1, and for P+1's B1, which comes
-  // from a different model and so has to be checked separately. Auto-chosen
-  // bounds never come near it (the candidate ladder starts at 10000), so this
-  // can only fire on a b1 someone pinned by hand.
-  if ((runStage2 && b1 < STAGE2_MIN_B1) || (wantPp1Stage2 && pp1B1 < STAGE2_MIN_B1)) {
-    const u64 tooSmall = runStage2 && b1 < STAGE2_MIN_B1 ? b1 : pp1B1;
-    throw std::runtime_error(
-        "B1 = " + std::to_string(tooSmall) + " is below " + std::to_string(STAGE2_MIN_B1)
-        + ", the smallest B1 stage 2 can pair against -- raise b1, or set stages = 1");
-  }
-
-  // The shape above was sized against a GUESS (cfg.b1, or 100000 when b1 is
-  // auto) because the real B1s aren't known until chooseBounds/choosePP1Bounds
-  // run, and those need the shape's mulsPerPrime first. A small exponent or
-  // a low bias/factoredTo can auto-pick a real B1 well under that guess --
-  // and buildStage2Plan refuses to run stage 2 when w*D/2 exceeds B1 (every
-  // prime in range must exceed it, see Stage2Plan.cpp). Pre-existing bug,
-  // not new here: confirmed the untouched v1.2 binary crashes the same way
-  // at M859433 TF20 bias1 b1=auto. Shrink the shape to fit whichever real B1
-  // is smallest among the methods that will actually run stage 2 against it
-  // -- unless the shape was pinned explicitly (stage2_d in config.txt),
-  // which is the user's own choice, not this function's to override.
-  if (!cfg.stage2D && (runStage2 || wantPp1Stage2)) {
-    u64 minStageB1 = ~0ull;
-    if (runStage2) { minStageB1 = std::min(minStageB1, b1); }
-    if (wantPp1Stage2) { minStageB1 = std::min(minStageB1, pp1B1); }
-    if (u64(shape.d) * shape.w / 2 > minStageB1) {
-      shape = pickStage2Shape(cfg, deviceOverride, residueBytes, minStageB1);
-      cost.mulsPerPrime = buildStage2Plan(1000000, 4000000, shape.d, shape.w).mulsPerPrime();
-    }
-  }
+  const bool wantPp1Stage2 = plan.pp1Stage2;
 
   const bool anyRunStage2 = runStage2 || wantPp1Stage2;
   printf("  M%u, trial-factored to %u bits, bias %.1f%s\n", cfg.exponent, cfg.factoredTo,
@@ -644,6 +684,12 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
     printf("  stage-2 table: %u buffers x %.1f MB = %.2f GB of GPU memory\n",
            stage2NumJ(shape.d, shape.w), double(residueBytes) / (1 << 20),
            double(stage2NumJ(shape.d, shape.w)) * double(residueBytes) / (1u << 30));
+    if (plan.pinnedSetAside.d) {
+      printf("  stage2_d = %u, stage2_w = %u cannot pair against B1 = %llu (w*D/2 is\n"
+             "  above it), so this entry's stage 2 uses the automatic shape above\n",
+             plan.pinnedSetAside.d, plan.pinnedSetAside.w,
+             (unsigned long long) plan.pinnedTooBigFor);
+    }
   } else if (cfg.stage2Mode == STAGE2_OFF) {
     printf("  stage 2 disabled (stages = 1); B1 is optimised alone, which makes\n"
            "  it larger than it would be with a stage 2 to catch near-misses\n");
@@ -1063,12 +1109,12 @@ static int runMain(int argc, char** argv) {
       std::string werr;
       if (loadWorktodo(cfg.worktodoFile, peek, werr) && !peek.empty()) {
         // Apply the SAME per-entry settings the job loop does -- the same
-        // function -- or --bounds and --tune describe a job nobody is going to
-        // run: an assignment carrying its own bounds, TF depth, tests_saved,
-        // method or nth_run would be surveyed at config.txt's values instead
-        // of its own. Before 1.9.11 the peek copied only some of them and left
-        // out the method and nth_run. It still does not consume the entry --
-        // it only borrows its settings.
+        // function -- or --bounds describes a job nobody is going to run: an
+        // assignment carrying its own bounds, TF depth, tests_saved, method or
+        // nth_run would be surveyed at config.txt's values instead of its own.
+        // (--tune uses only the exponent.) Before 1.9.11 the peek copied only
+        // some of them and left out the method and nth_run. It still does not
+        // consume the entry -- it only borrows its settings.
         applyEntry(cfg, configured, peek.front());
       } else if (!werr.empty()) {
         // Say why. This peek used to discard the error, so a malformed line
@@ -1097,37 +1143,54 @@ static int runMain(int argc, char** argv) {
     if (doSelftest && selftest == "worktodo") { return runWorktodoTests(); }
     if (doSelftest && selftest == "results") { return runResultsTests(); }
 
-    // --bounds: show the surface around the automatic choice, for the job in
-    // config.txt. No GPU, so the pairing shape comes from the configured values
-    // or a mid-range default rather than from a device query.
+    // --bounds: show the surface around the automatic choice, for the queue's
+    // first entry. No GPU is brought up; the device is only asked for its free
+    // memory, as the run asks it.
     if (doBounds) {
       if (!haveConfig) { printf("--bounds needs a valid config.txt\n"); return 2; }
       if (!cfg.exponent) { printf("--bounds needs an exponent in worktodo.txt\n"); return 2; }
       CostModel cm;
       cm.gcdIters = gcdIterCost(cfg.exponent);
       cm.tolerance = cfg.boundsTolerance;
-      // The SAME shape the real run would pick, queried from the device, so the
-      // bounds shown here are the bounds you will actually get. The one
-      // difference: with no GPU up, the transform size comes from the smallest
-      // shape that fits rather than from tune.txt's choice.
+      // The SAME plan the run makes -- planJob, so the same shape, the same
+      // stage policy (stages = 1 / both) and the same bounds -- so what is
+      // shown here is what the job will run. The one difference: with no GPU
+      // up, the transform size comes from the smallest shape that fits rather
+      // than from tune.txt's choice. Until 1.9.11 this printed a P-1 survey
+      // for every entry, a P+1-only one included, and ignored `stages`.
       const FFTConfig f = smallestFittingFFT(cfg.exponent);
       const u64 residueBytes = u64(f.size()) * sizeof(Word);
-      const Stage2Shape s = pickStage2Shape(cfg, deviceOverride, residueBytes, cfg.b1 ? cfg.b1 : 100000);
-      cm.mulsPerPrime = buildStage2Plan(1000000, 4000000, s.d, s.w).mulsPerPrime();
+      const JobPlan plan = planJob(cfg, deviceOverride, residueBytes, cm);
+      const Stage2Shape& s = plan.shape;
       printf("stage-2 shape D=%u w=%u (%u T-buffers of %.1f MB = %.2f GB)\n",
              s.d, s.w, stage2NumJ(s.d, s.w), double(residueBytes) / (1 << 20),
              double(stage2NumJ(s.d, s.w)) * double(residueBytes) / (1u << 30));
-      printBoundsSurface(cfg.exponent, cfg.factoredTo, cfg.bias, cm,
-                         cfg.b1, cfg.b2);
+      if (plan.pinnedSetAside.d) {
+        printf("  stage2_d = %u, stage2_w = %u cannot pair against B1 = %llu (w*D/2 is\n"
+               "  above it), so this entry's stage 2 uses the automatic shape above\n",
+               plan.pinnedSetAside.d, plan.pinnedSetAside.w,
+               (unsigned long long) plan.pinnedTooBigFor);
+      }
+      // Surveyed under the muls/prime the bounds were chosen with, so the
+      // survey, the tolerance sweep and the "chosen" line agree.
+      CostModel chooseCm = cm;
+      chooseCm.mulsPerPrime = plan.chooseMulsPerPrime;
+      if (cfg.doPM1) {
+        printBoundsSurface(cfg.exponent, cfg.factoredTo, cfg.bias, chooseCm, cfg.b1, cfg.b2,
+                           cfg.stage2Mode != STAGE2_OFF, cfg.stage2Mode == STAGE2_ON, plan.pm1);
+      } else {
+        printf("M%u, trial-factored to %u bits, bias %.2f\n", cfg.exponent, cfg.factoredTo,
+               cfg.bias);
+        printf("This entry runs P+1 only, so there is no P-1 survey.\n");
+      }
       if (cfg.doPP1) {
         // Not a full surface -- just enough to make P+1's own model visible
         // through this diagnostic rather than only at job-run time. B1 and
         // B2 are both genuinely chosen for P+1 here; the pairing SHAPE (D,
         // w, T-table sizing) is still shared with P-1, a GPU-memory budget
         // decision rather than a cost-model gap.
-        const Bounds pp1b = choosePP1Bounds(cfg.exponent, cfg.factoredTo, cfg.bias, cm,
-                                            u32(cfg.pp1Runs.size()), cfg.b1, cfg.b2);
-        if (pp1b.b2 > pp1b.b1) {
+        const Bounds& pp1b = plan.pp1;
+        if (plan.pp1Stage2) {
           printf("\nP+1 (%u seeds, own B1/B2 model):\n"
                  "  B1=%llu B2=%llu  P(factor)=%.3f%% (%.3f%% + %.3f%%)  work %.1f%% of a PRP test\n",
                  u32(cfg.pp1Runs.size()), (unsigned long long) pp1b.b1,
