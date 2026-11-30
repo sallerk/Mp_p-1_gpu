@@ -64,20 +64,20 @@ WHAT THE LINE OVERRIDES
 
   Entries run under config.txt's settings. Only the exponent, and whatever
   the assignment line itself supplies, varies per entry -- and where a line
-  does supply a value, THE LINE WINS over config.txt (one exception, under
-  stages):
+  does supply a value, THE LINE WINS over config.txt, without exception:
 
     B1 / B2            a Pminus1= or Pplus1= line's own bounds are used as
                        given. A Pfactor= line or a bare exponent has none,
                        and falls back to config.txt's b1/b2.
-    method             a Pminus1= line runs P-1 and ONLY P-1; a Pplus1= line
-                       runs P+1 and ONLY P+1. The line names the work, so the
-                       line wins. A Pfactor= line and a bare exponent name no
-                       method and use config.txt's `method`.
-    stages             bounds giving B1 alone (B2 = 0, B2 = B1, or B2 < B1)
-                       mean stage 1 alone, whatever `stages` says. The
-                       exception: `stages = 1` (or `stage2 = no`) still drops
-                       the stage 2 of a line whose B2 is above its B1.
+    method             a Pfactor= or Pminus1= line runs P-1 and ONLY P-1; a
+                       Pplus1= line runs P+1 and ONLY P+1. The line names the
+                       work, so the line wins. Only a bare exponent uses
+                       config.txt's `method`.
+    stages             a Pminus1= or Pplus1= line's own bounds decide,
+                       whatever `stages` says: stage 2 runs exactly when B2
+                       is above B1; B2 = 0, B2 = B1 or B2 < B1 mean stage 1
+                       alone. A Pfactor= line or a bare exponent has no
+                       bounds, and uses config.txt's `stages`.
     factored_to        from a Pfactor= or Pplus1= line's how_far_factored,
                        or a Pminus1= line's sieve_depth, when in range.
     bias               from a Pfactor= line's tests_saved, when non-zero.

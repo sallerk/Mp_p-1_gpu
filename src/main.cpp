@@ -163,8 +163,8 @@ void usage() {
   printf(
 "usage: Mp_p-1_gpu.exe [mode] [options]\n"
 "\n"
-"MODES  (default: run the job described in config.txt)\n"
-"  --config <file>        read the job from <file> instead of config.txt\n"
+"MODES  (default: work through worktodo.txt with config.txt's settings)\n"
+"  --config <file>        read the settings from <file> instead of config.txt\n"
 "  --list-devices         list the OpenCL GPUs and exit\n"
 "  --selftest[=which]     run self-checks; omit =which to run them all\n"
 "      =gcd                 BigInt and GCD          (no GPU used)\n"
@@ -184,7 +184,7 @@ void usage() {
 "  --tune[=opts]          measure FFT configs and write tune.txt\n"
 "\n"
 "TYPICAL USE (a new exponent)\n"
-"  1. put the exponent in config.txt, leave  fft = auto\n"
+"  1. put the exponent in worktodo.txt; leave  fft = auto  in config.txt\n"
 "  2. Mp_p-1_gpu.exe --tune noconfig     once -- targets that exponent and\n"
 "                                          ends with a VERIFIED recommendation\n"
 "  3. Mp_p-1_gpu.exe                     auto picks the best verified config\n"
@@ -205,11 +205,11 @@ void usage() {
 "  falls back to \"first shape that fits\", which ignores the arithmetic type;\n"
 "  configs of the SAME size were measured here to differ by up to 6x.\n"
 "  Suggested -use kernel settings are appended to Mp_p-1_gpu-tune-config.txt (NOT\n"
-"  to config.txt, which is this program's job file and a different format).\n"
+"  to config.txt, which is this program's settings file and a different format).\n"
 "  That file is read back automatically on every normal run.\n"
 "\n"
-"  A bare --tune targets the exponent in config.txt and times both FP64 and\n"
-"  NTT. Add 'noconfig' to skip the slower kernel-option search.\n"
+"  A bare --tune targets the first exponent in worktodo.txt and times both\n"
+"  FP64 and NTT. Add 'noconfig' to skip the slower kernel-option search.\n"
 "\n"
 "  opts is a comma-separated list. Values must be PLAIN DIGITS -- they are\n"
 "  parsed with stoull, so \"80M\" silently becomes 80, not 80000000.\n"
@@ -245,10 +245,11 @@ void usage() {
 "  near-miss by far, so it roughly doubles the yield for comparable work.\n"
 "  P+1 (method = pp1 | both) targets a different quantity, q+1 rather than\n"
 "  q-1, so it catches factors P-1 cannot and vice versa; it has its own B1\n"
-"  model but still shares P-1's B2 and stage-2 pairing shape.\n"
+"  and B2 model but still shares P-1's stage-2 pairing shape.\n"
 "  config.txt:  stages = auto | both | 1     (or stage2 = auto | yes | no)\n"
 "  With `stages = 1` B1 is optimised alone and comes out LARGER, since nothing\n"
-"  else is left to catch a near-miss.\n"
+"  else is left to catch a near-miss. A Pminus1= or Pplus1= line decides with\n"
+"  its own B1/B2 instead: stage 2 runs exactly when its B2 is above its B1.\n"
 "\n"
 "Long runs write a single progress line to a terminal, or periodic timestamped\n"
 "lines when redirected to a file. Stage 2 checkpoints as it goes and resumes\n"
@@ -447,8 +448,8 @@ void applyTunedOptions(Args& args, u32 E) {
 // a factor turned up), 1 (interrupted; nothing more to do until relaunched),
 // or throws on failure (caught by runMain's own try/catch, which turns it
 // into the usual "FAILED: ..." message and return 2). Called once per
-// worktodo.txt entry by runMain's queue loop; cfg.exponent/cfg.factoredTo
-// must already be set for the entry being run.
+// worktodo.txt entry by runMain's queue loop; cfg must already hold that
+// entry's settings (applyEntry, Worktodo.h).
 //
 // The queue loop consumes the entry only on 0, so 0 must mean every result
 // the entry asked for is in the results file. An interrupt that leaves any
@@ -557,7 +558,9 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
   // T-table sizing) is still shared -- that's a GPU-memory budget decision,
   // not a cost-model gap, and splitting it would double VRAM use for both
   // methods running at once. `stages = 1` still means "no stage 2 for
-  // either method," a single consistent switch (wantAnyStage2 above).
+  // either method," a single consistent switch (wantAnyStage2 above) -- for an
+  // entry without bounds of its own. A line's own B1/B2 set stage2Mode to auto
+  // (applyEntry), so its B2 decides.
   const Bounds pp1Bounds = choosePP1Bounds(cfg.exponent, cfg.factoredTo, cfg.bias, cost,
                                            u32(cfg.pp1Runs.size()), cfg.b1, cfg.b2,
                                            wantAnyStage2);
@@ -1043,31 +1046,11 @@ static int runMain(int argc, char** argv) {
       }
     }
 
-    // factoredTo's auto-default (0 == pick from exponent) can no longer be
-    // resolved inside loadConfig -- it needs an exponent, which now comes
-    // from worktodo.txt, not config.txt. Captured once here: an explicit
-    // factored_to = N in config.txt applies to every queue entry; "auto" (0)
-    // is re-resolved per entry, below and in the queue loop, so a later
-    // exponent does not inherit an earlier one's default.
-    const u32 configuredFactoredTo = cfg.factoredTo;
-
-    // Same idea, for an assigned Pminus1= entry's bounds: config.txt's own
-    // b1/b2 (0 == auto unless the user set them) is what every entry falls
-    // back to once that entry's own assigned bounds are no longer in scope.
-    const u64 configuredB1 = cfg.b1;
-    const u64 configuredB2 = cfg.b2;
-
-    // And for the method. A Pminus1=/Pplus1= entry runs ONLY the method its
-    // keyword names, so config.txt's own `method` has to be restorable per
-    // entry -- otherwise one assignment's override would silently become the
-    // setting for every entry after it, which is exactly the class of bug
-    // resolveBounds exists to prevent for bounds.
-    // config.txt's bias, so an assignment that supplies its own tests_saved can
-    // override it for that entry alone without the override sticking.
-    const double configuredBias = cfg.bias;
-    const bool configuredDoPM1 = cfg.doPM1;
-    const bool configuredDoPP1 = cfg.doPP1;
-    const std::vector<u32> configuredPp1Runs = cfg.pp1Runs;
+    // config.txt's settings as loaded, before any entry touches cfg. Every
+    // entry starts again from these (applyEntry, Worktodo.h), so a value one
+    // assignment line supplies -- its method, bounds, TF depth, tests_saved --
+    // can never become the setting for the entries after it.
+    const Config configured = cfg;
 
     // Peek at the next queued exponent WITHOUT consuming it, purely so
     // --bounds and --tune (which read cfg.exponent same as always) have
@@ -1079,20 +1062,14 @@ static int runMain(int argc, char** argv) {
       std::vector<WorktodoEntry> peek;
       std::string werr;
       if (loadWorktodo(cfg.worktodoFile, peek, werr) && !peek.empty()) {
-        // Apply the SAME per-entry overrides the job loop does, or --bounds
-        // and --tune describe a job nobody is going to run: an assignment
-        // carrying its own bounds, TF depth or tests_saved would be surveyed
-        // at config.txt's values instead of its own. The peek still does not
-        // consume the entry -- it only borrows its settings.
-        const WorktodoEntry& first = peek.front();
-        cfg.exponent = first.exponent;
-        cfg.factoredTo = first.hasFactoredTo    ? first.factoredTo
-                        : configuredFactoredTo ? configuredFactoredTo
-                                               : DEFAULT_FACTORED_TO;
-        const ResolvedBounds prb = resolveBounds(first, configuredB1, configuredB2);
-        cfg.b1 = prb.b1;
-        cfg.b2 = prb.b2;
-        cfg.bias = first.testsSaved > 0 ? first.testsSaved : configuredBias;
+        // Apply the SAME per-entry settings the job loop does -- the same
+        // function -- or --bounds and --tune describe a job nobody is going to
+        // run: an assignment carrying its own bounds, TF depth, tests_saved,
+        // method or nth_run would be surveyed at config.txt's values instead
+        // of its own. Before 1.9.11 the peek copied only some of them and left
+        // out the method and nth_run. It still does not consume the entry --
+        // it only borrows its settings.
+        applyEntry(cfg, configured, peek.front());
       } else if (!werr.empty()) {
         // Say why. This peek used to discard the error, so a malformed line
         // reached --bounds and --tune as the far less useful "needs an
@@ -1277,9 +1254,8 @@ static int runMain(int argc, char** argv) {
     }
 
     // ---- process worktodo.txt as a queue -----------------------------------
-    // Each entry runs under this SAME cfg (method/b1/b2/bias/... are
-    // config.txt-wide); only cfg.exponent (and cfg.factoredTo's auto default)
-    // varies per entry. A job that throws is NOT caught here -- it propagates
+    // Each entry runs under config.txt's settings with its own line's values on
+    // top (applyEntry). A job that throws is NOT caught here -- it propagates
     // to this function's own try/catch below, which stops the whole queue
     // (the entry stays queued, same as a single-exponent run failing today).
     bool printedWaiting = false;
@@ -1319,69 +1295,27 @@ static int runMain(int argc, char** argv) {
       printedWaiting = false;
 
       const WorktodoEntry job = entries.front();
-      cfg.exponent = job.exponent;
-      // The line first, config second, the size-based guess last. factored_to
-      // used to invert the first two, on the reasoning that an explicit value
-      // was a deliberate statement -- but it is ONE number applied to a whole
-      // queue of different exponents, and how_far_factored is per-exponent and
-      // current. It was also the only setting where config beat the assignment,
-      // which made "the worktodo line wins" untrue in exactly one place.
-      // The line first, config second, DEFAULT_FACTORED_TO last.
-      cfg.factoredTo = job.hasFactoredTo     ? job.factoredTo
-                      : configuredFactoredTo ? configuredFactoredTo
-                                             : DEFAULT_FACTORED_TO;
-
-      // See Worktodo.h's resolveBounds: a Pminus1= entry's own B1/B2 win
-      // whenever present, else config.txt's own value (0 == auto unless the
-      // user pinned one) -- reset fresh from that config value every entry,
-      // so an assigned-bounds entry can never leak its B1/B2 into the NEXT
-      // entry. Self-tested (Worktodo.cpp's runWorktodoTests) precisely
-      // because this precedence has already changed twice in one session.
-      // The assignment keyword wins over config.txt's `method`. A Pminus1=
-      // line means P-1, a Pplus1= line means P+1; a bare exponent or a
-      // Pfactor= line names no method and keeps whatever config.txt says.
-      // See Worktodo.h. Reset from the captured values every entry, never
-      // from whatever the previous entry left behind.
-      cfg.doPM1 = configuredDoPM1;
-      cfg.doPP1 = configuredDoPP1;
-      cfg.pp1Runs = configuredPp1Runs;
-      if (job.method == WorktodoEntry::PM1_ONLY) {
-        cfg.doPM1 = true;
-        cfg.doPP1 = false;
-      } else if (job.method == WorktodoEntry::PP1_ONLY) {
-        cfg.doPM1 = false;
-        cfg.doPP1 = true;
-        // The assignment names the run, so config.txt's list of runs does not
-        // apply: one line, one run, one result. nth_run means the same thing
-        // here as in Prime95 -- 1 is 2/7, 2 is 6/5, 3+ a random pair.
-        if (job.pp1NthRun) { cfg.pp1Runs = {job.pp1NthRun}; }
-      }
-
-      const ResolvedBounds rb = resolveBounds(job, configuredB1, configuredB2);
-      cfg.b1 = rb.b1;
-      cfg.b2 = rb.b2;
-      cfg.aid = job.aid;
-      cfg.knownFactors = job.knownFactors;
-      cfg.testsSaved = job.testsSaved;
-      // The assignment wins. tests_saved and bias are the same coefficient --
-      // "how many primality tests a factor would save", the multiplier on the
-      // cost of coming up empty (Config.h spells out the correspondence with
-      // Prime95's ll_testing_cost). PrimeNet knows whether THIS exponent still
-      // needs two tests or one; config.txt only holds a standing preference, so
-      // where the two disagree the line is the better information.
-      //
-      // tests_saved == 0 is not a low value to honour: Prime95 writes it to mean
-      // "P-1 is already done for this exponent". Treated as absent, so the
-      // configured bias stands rather than a factor being priced at nothing.
-      cfg.bias = job.testsSaved > 0 ? job.testsSaved : configuredBias;
-      cfg.b2StartIgnored = job.b2Start != 0;
-      cfg.ignoredB2Start = job.b2Start;
+      // Where the line carries a value it wins, and config.txt fills in the
+      // rest -- applyEntry (Worktodo.h) sets every per-entry field, starting
+      // again from `configured` each time, so nothing one entry sets can leak
+      // into the next. Self-tested in runWorktodoTests, section W.
+      applyEntry(cfg, configured, job);
 
       printf("\n=== M%u (%zu queued) ===\n\n", job.exponent, entries.size());
-      if (job.method != WorktodoEntry::FROM_CONFIG) {
+      // Say so when the line overrules config.txt -- only then: under
+      // `method = pm1` a Pfactor= line running P-1 overrules nothing, and a
+      // note on every assignment would be noise.
+      if ((job.method == WorktodoEntry::PM1_ONLY && configured.doPP1)
+          || (job.method == WorktodoEntry::PP1_ONLY && configured.doPM1)) {
         printf("  %s only, named by the assignment keyword -- config.txt's method\n"
                "  does not apply to this entry\n",
                job.method == WorktodoEntry::PM1_ONLY ? "P-1" : "P+1");
+      }
+      if (job.hasAssignedBounds && job.assignedB2 > job.assignedB1
+          && configured.stage2Mode == STAGE2_OFF) {
+        printf("  stage 2 to B2 = %llu, named by the assignment line -- config.txt's\n"
+               "  stage-1-only setting does not apply to this entry\n",
+               (unsigned long long) job.assignedB2);
       }
 
       std::unique_ptr<FileLock> consumeLock;

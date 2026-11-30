@@ -163,10 +163,11 @@ struct Config {
   // save". The shipped config.txt's bias of 2.0 is exactly PrimeNet's
   // tests_saved for a first-time test.
   //
-  // So a positive tests_saved REPLACES bias for its entry (main.cpp's queue
-  // loop): PrimeNet knows whether this exponent still needs one test or two,
-  // and config.txt only holds a standing preference. 0 means "P-1 already
-  // done" to Prime95 and is treated as absent, leaving bias as configured.
+  // So a positive tests_saved REPLACES bias for its entry (applyEntry, in
+  // Worktodo.cpp): PrimeNet knows whether this exponent still needs one test
+  // or two, and config.txt only holds a standing preference. 0 means "P-1
+  // already done" to Prime95 and is treated as absent, leaving bias as
+  // configured.
   double testsSaved = 0;
   // The FFT length actually chosen for this job, for results.txt's
   // "fft-length" -- Prime95 reports it and PrimeNet records it, and it is

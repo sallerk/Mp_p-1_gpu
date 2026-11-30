@@ -41,11 +41,9 @@ computer =
 #           afterward -- there is no "stop, a factor is already in hand" check
 #           ACROSS methods yet (only within one method's own stage 1 -> stage 2).
 #
-#  SUPERSEDED BY THE WORKTODO LINE: a Pminus1= entry runs P-1 and only P-1, a
-#  Pplus1= entry runs P+1 and only P+1, whatever is set here. A Pfactor= line
-#  and a bare exponent name no method and use this setting -- Pfactor= asks for
-#  "enough factoring to decide whether a primality test is worth running", not
-#  for one particular method.
+#  SUPERSEDED BY THE WORKTODO LINE: a Pfactor= or Pminus1= entry runs P-1 and
+#  only P-1, a Pplus1= entry runs P+1 and only P+1, whatever is set here. Only
+#  a bare exponent uses this setting.
 #
 #  P+1 has its own B1 and B2 model now (`b1`/`b2` below apply to BOTH methods,
 #  each optimising its own bounds against the same exponent/bias/tolerance --
@@ -89,8 +87,8 @@ b1 = auto
 # and an explicit value is then rejected as a contradiction.
 #
 # SUPERSEDED BY THE WORKTODO LINE: a Pminus1=/Pplus1= entry carries its own
-# B1/B2 and wins for that entry. B2 <= B1 there means stage 1 alone, whatever
-# `stages` says here.
+# B1/B2 and wins for that entry, stages included: stage 2 runs exactly when
+# its B2 is above its B1, whatever `stages` says here.
 #
 # For P-1, raising b2 after a stage 2 has finished walks only the new range, so
 # working an exponent upwards in steps costs the same as going straight to the
@@ -108,10 +106,10 @@ b2 = auto
 #  far the most common near-miss, so stage 2 roughly doubles the yield for
 #  comparable work.
 #
-#  SUPERSEDED BY THE WORKTODO LINE: a Pminus1=/Pplus1= entry whose B2 is at or
-#  below its B1 runs stage 1 alone regardless of what is set here. Not the
-#  other way round: `stages = 1` still drops the stage 2 of an entry whose B2
-#  is above its B1.
+#  SUPERSEDED BY THE WORKTODO LINE: a Pminus1=/Pplus1= entry's own B1/B2
+#  decide its stages, whatever is set here -- stage 2 runs exactly when its B2
+#  is above its B1. This setting applies to a Pfactor= line and a bare
+#  exponent, which carry no bounds.
 #
 #    auto   (default) let the bounds model decide. It may still decline stage 2:
 #           on a small exponent at bias 1 a PRP test is cheap enough that P-1
@@ -336,8 +334,8 @@ keep_save_files = 0
 #              PrimeNet does not issue these -- its work type 6 is marked
 #              "not yet supported by the server" -- so they are hand-written
 #              or come from Prime95 itself.
-#    Pfactor=  no B1/B2 given -- just how far this exponent has already
-#              been trial-factored and what a factor is worth in saved
+#    Pfactor=  P-1, with no B1/B2 given -- just how far this exponent has
+#              already been trial-factored and what a factor is worth in saved
 #              PRP-test credit. The client is expected to pick its own
 #              bounds from those two numbers, exactly the role this
 #              program's own factored_to/bias already play for "auto".

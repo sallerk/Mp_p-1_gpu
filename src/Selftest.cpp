@@ -1005,13 +1005,13 @@ FFTConfig chooseVerifiedFFT(GpuCommon shared, Queue* q, u32 E,
     //    that fits (20.52 bits/word). Both verify, so the first wins: measured
     //    416 us/it against 90, a 4x-too-big transform for 4.6x the time.
     //
-    //    minBpw above rejects a transform too SMALL to be correct; this rejects
-    //    one too LARGE to be sensible. Cost grows at least linearly with size,
-    //    so no amount of shape tuning recovers a 2x size difference -- but a
-    //    shape within that band can genuinely win, which is what tuning is for,
-    //    so the band is where the tuned order still rules. Demoted rather than
-    //    dropped: if nothing of a sane size verifies, an oversized transform
-    //    that works still beats failing outright.
+    //    minBpw above rejects a transform too LARGE to run at all; this demotes
+    //    one merely too large to be sensible. Cost grows at least linearly with
+    //    size, so no amount of shape tuning recovers a 2x size difference --
+    //    but a shape within that band can genuinely win, which is what tuning
+    //    is for, so the band is where the tuned order still rules. Demoted
+    //    rather than dropped: if nothing of a sane size verifies, an oversized
+    //    transform that works still beats failing outright.
     u32 minSize = 0;
     for (const FFTConfig& f : candidates) {
       if (!minSize || f.size() < minSize) { minSize = f.size(); }

@@ -455,9 +455,10 @@ Nat gcdHalf(Nat a, Nat b) {
 // can throw GcdAborted mid-computation the way gcdHalf's recursion can. This
 // is a real, deliberate reduction in what Ctrl-C can interrupt (see Gcd.h's
 // long comment on gGcdProgress for why that mechanism was built at all), but
-// the window it gives up is now at most the ~12s production-scale figure
-// above, not gcdHalf's ~140s -- the fix for the problem gGcdProgress solved
-// got 11x smaller as a side effect of this change. PM1.cpp's gcdWithProgress
+// the window it gives up is now the 12.5s above rather than gcdHalf's ~140s
+// at the same exponent -- the fix for the problem gGcdProgress solved got 11x
+// smaller as a side effect of this change. It grows with the exponent: about
+// 30s at twice that size, on the same machine. PM1.cpp's gcdWithProgress
 // checks gInterrupted immediately before calling gcd() so a Ctrl-C that
 // landed just before this call still takes effect; one already in flight
 // runs to completion.

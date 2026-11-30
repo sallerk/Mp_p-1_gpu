@@ -709,7 +709,7 @@ Nat mersenne(u32 p) {
 // Throws when den divides 2^p - 1, which leaves no inverse. That cannot happen
 // for any exponent this program will run: every factor of 2^p - 1 is 1 mod 2p,
 // so the smallest possible one exceeds 2p, and 2p is over 1.5 million at the
-// minimum exponent of 786613. The check is here because "cannot happen" and
+// minimum exponent of 786433. The check is here because "cannot happen" and
 // "is not checked" should not be the same sentence.
 Nat ratioModMersenne(u32 num, u32 den, u32 p) {
   assert(den > 0);

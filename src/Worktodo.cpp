@@ -305,6 +305,9 @@ bool parsePfactor(string value, u32 lineNo, WorktodoEntry& out, string& err) {
         + ": Pfactor= needs k,b,n,c,how_far_factored,tests_saved";
     return false;
   }
+  // A P-1 assignment: only P-1 runs, whatever config.txt's `method` says.
+  // See Worktodo.h.
+  out.method = WorktodoEntry::PM1_ONLY;
   double howFar = 0, testsSaved = 0;
   if (!parseDoubleField(f[4], howFar) || !parseDoubleField(f[5], testsSaved)) {
     err = "worktodo.txt line " + to_string(lineNo) + ": malformed how_far_factored/tests_saved";
@@ -359,9 +362,10 @@ bool parseAssignedBounds(const vector<string>& f, u32 lineNo, const char* keywor
   // all. Write 0 instead -- Prime95 clamps B2 up to B1
   //     if (pm1data.C < pm1data.B) pm1data.C = pm1data.B;
   // and then gates every stage-2 field on C > B, so B2 = 0, B2 = B1 and any
-  // B2 below B1 all mean "stage 1 alone" there, and mean it here too. Any of
-  // those overrides config.txt's `stages`: a line naming B1 alone has asked
-  // for stage 1 alone.
+  // B2 below B1 all mean "stage 1 alone" there, and mean it here too. The
+  // line's B2 decides either way, whatever config.txt's `stages` says (see
+  // applyEntry): a line naming B1 alone has asked for stage 1 alone, and one
+  // with B2 above B1 has asked for a stage 2.
   if (f.size() < 6) {
     err = where + keyword + " needs k,b,n,c,B1,B2 (B2 = 0 for stage 1 only)";
     return false;
@@ -491,9 +495,8 @@ bool parsePplus1(string value, u32 lineNo, WorktodoEntry& out, string& err) {
   if (!parseAssignedBounds(f, lineNo, "Pplus1=", out, err)) { return false; }
   out.method = WorktodoEntry::PP1_ONLY;
 
-  // nth_run is positional and sits after B2, so a Pplus1= line has to carry
-  // B2 even to say "no stage 2" -- write 0 there. Pminus1= has no such
-  // constraint and may simply stop after B1.
+  // nth_run is positional and sits after B2, which parseAssignedBounds has
+  // already required -- B2 = 0 says "no stage 2", as on a Pminus1= line.
   if (f.size() < 7) {
     err = "worktodo.txt line " + to_string(lineNo) + ": Pplus1= needs k,b,n,c,B1,B2,nth_run"
         + " (B2 = 0 for stage 1 only)";
@@ -610,6 +613,56 @@ bool loadWorktodo(const string& path, vector<WorktodoEntry>& out, string& err,
 ResolvedBounds resolveBounds(const WorktodoEntry& entry, u64 configuredB1, u64 configuredB2) {
   if (entry.hasAssignedBounds) { return {entry.assignedB1, entry.assignedB2}; }
   return {configuredB1, configuredB2};
+}
+
+void applyEntry(Config& cfg, const Config& configured, const WorktodoEntry& e) {
+  cfg.exponent = e.exponent;
+
+  // The line first, config second, DEFAULT_FACTORED_TO last. factored_to used
+  // to invert the first two, on the reasoning that an explicit value was a
+  // deliberate statement -- but it is ONE number applied to a whole queue of
+  // different exponents, and how_far_factored is per-exponent and current.
+  cfg.factoredTo = e.hasFactoredTo        ? e.factoredTo
+                  : configured.factoredTo ? configured.factoredTo
+                                          : DEFAULT_FACTORED_TO;
+
+  // The keyword names the method, and then only that one runs. A Pplus1=
+  // line also names its one run: one line, one run, one result. nth_run means
+  // what it means in Prime95 -- 1 is 2/7, 2 is 6/5, 3 a random pair.
+  cfg.doPM1 = configured.doPM1;
+  cfg.doPP1 = configured.doPP1;
+  cfg.pp1Runs = configured.pp1Runs;
+  if (e.method == WorktodoEntry::PM1_ONLY) {
+    cfg.doPM1 = true;
+    cfg.doPP1 = false;
+  } else if (e.method == WorktodoEntry::PP1_ONLY) {
+    cfg.doPM1 = false;
+    cfg.doPP1 = true;
+    if (e.pp1NthRun) { cfg.pp1Runs = {e.pp1NthRun}; }
+  }
+
+  const ResolvedBounds rb = resolveBounds(e, configured.b1, configured.b2);
+  cfg.b1 = rb.b1;
+  cfg.b2 = rb.b2;
+  // A line with its own B1/B2 has said whether it wants a stage 2: B2 above
+  // B1 asks for one, B2 == B1 does not. STAGE2_AUTO runs exactly that -- with
+  // both bounds pinned, chooseBounds and choosePP1Bounds have one candidate,
+  // the line's own -- so neither `stages = 1` nor `stages = both` can overrule
+  // it. Until 1.9.11, `stages = 1` dropped the stage 2 of a line whose B2 was
+  // above its B1.
+  cfg.stage2Mode = e.hasAssignedBounds ? STAGE2_AUTO : configured.stage2Mode;
+
+  cfg.aid = e.aid;
+  cfg.knownFactors = e.knownFactors;
+  cfg.testsSaved = e.testsSaved;
+  // tests_saved and bias are the same coefficient -- "how many primality
+  // tests a factor would save" (Config.h). PrimeNet knows whether THIS
+  // exponent still needs two tests or one; config.txt holds a standing
+  // preference. tests_saved == 0 is Prime95's "P-1 already done", not a low
+  // value to honour, so it leaves the configured bias in place.
+  cfg.bias = e.testsSaved > 0 ? e.testsSaved : configured.bias;
+  cfg.b2StartIgnored = e.b2Start != 0;
+  cfg.ignoredB2Start = e.b2Start;
 }
 
 namespace {
@@ -1502,15 +1555,16 @@ int runWorktodoTests() {
     // Until 1.9.3 the keyword was parsed and then thrown away: with
     // `method = both` in config.txt, a Pminus1= assignment ran a P+1 attempt
     // first -- work the assignment never asked for, and a "worktype":"P+1"
-    // line in results.txt for a P-1 assignment.
+    // line in results.txt for a P-1 assignment. Pfactor= kept deferring to
+    // config.txt until 1.9.11.
     struct M { const char* line; WorktodoEntry::Method want; const char* why; };
     static const M CASES[] = {
       { "Pminus1=1,2,1000099,-1,100000,3000000",     WorktodoEntry::PM1_ONLY,
         "Pminus1= means P-1 and nothing else" },
       { "Pplus1=1,2,1000099,-1,100000,3000000,1",    WorktodoEntry::PP1_ONLY,
         "Pplus1= means P+1 and nothing else" },
-      { "Pfactor=1,2,1000099,-1,67,1.6",             WorktodoEntry::FROM_CONFIG,
-        "Pfactor= asks for factoring, not for one method" },
+      { "Pfactor=1,2,1000099,-1,67,1.6",             WorktodoEntry::PM1_ONLY,
+        "Pfactor= is a P-1 assignment" },
       { "1000099",                                   WorktodoEntry::FROM_CONFIG,
         "a bare exponent names no method at all" },
     };
@@ -1528,7 +1582,7 @@ int runWorktodoTests() {
       }
     }
     if (!allOk) { ++fails; }
-    printf("     %s  Pminus1=/Pplus1= force their method; Pfactor=/bare defer to config\n",
+    printf("     %s  Pfactor=/Pminus1= force P-1, Pplus1= forces P+1; a bare exponent defers to config\n",
            allOk ? "PASS" : "FAIL");
 
     // Pplus1='s own shape: nth_run is required where Pminus1='s whole tail is
@@ -2111,6 +2165,100 @@ int runWorktodoTests() {
       result(ok, "V3 a file another program holds open is retried for a second, then kept with a warning");
     }
     filesystem::remove_all(DIR, ec);
+  }
+
+  printf("\n  W. line or config.txt: the line wins wherever it carries a value (applyEntry)\n");
+  {
+    // Every setting is tested against a config.txt value that CONFLICTS with
+    // the line -- a config that agrees with the line cannot tell which one won.
+    // That is how the acceptance matrix, pinned to method = pm1 and
+    // stages = both, passed through 1.9.10 while `method` still decided what a
+    // Pfactor= line ran and `stages = 1` still dropped a line's stage 2.
+    Config configured;
+    configured.doPM1 = true;                 // method = both
+    configured.doPP1 = true;
+    configured.pp1Runs = {1, 2, 3};
+    configured.b1 = 12345;
+    configured.b2 = 0;                       // auto
+    configured.stage2Mode = STAGE2_OFF;      // stages = 1
+    configured.factoredTo = 70;
+    configured.bias = 1.5;
+
+    auto load1 = [](const char* line, WorktodoEntry& out) {
+      writeRaw(TEST_FILE, string(line) + "\n");
+      vector<WorktodoEntry> v;
+      string err;
+      const bool ok = loadWorktodo(TEST_FILE, v, err) && v.size() == 1;
+      if (ok) { out = v[0]; } else { printf("  FAIL could not load '%s': %s\n", line, err.c_str()); }
+      return ok;
+    };
+    auto result = [&](bool ok, const char* what) {
+      if (!ok) { ++fails; }
+      printf("     %s  %s\n", ok ? "PASS" : "FAIL", what);
+    };
+
+    // One cfg carried from entry to entry, as the queue loop carries it, so a
+    // value one entry sets and the next fails to reset shows up as a failure.
+    Config cfg = configured;
+    WorktodoEntry e;
+
+    bool ok = load1("Pfactor=AABBCCDD00112233445566778899AABB,1,2,4444091,-1,67,1.6,\"8888183\"", e);
+    applyEntry(cfg, configured, e);
+    result(ok && cfg.exponent == 4444091 && cfg.doPM1 && !cfg.doPP1
+              && cfg.b1 == 12345 && cfg.b2 == 0 && cfg.stage2Mode == STAGE2_OFF
+              && cfg.factoredTo == 67 && cfg.bias == 1.6 && cfg.testsSaved == 1.6
+              && cfg.aid == "AABBCCDD00112233445566778899AABB"
+              && cfg.knownFactors == vector<string>{"8888183"},
+           "W1 Pfactor= under method = both: P-1 only; its TF depth and tests_saved win;"
+           " config.txt's b1/b2/stages fill in the bounds it does not carry");
+
+    ok = load1("Pminus1=1,2,4444091,-1,100000,3000000", e);
+    applyEntry(cfg, configured, e);
+    result(ok && cfg.doPM1 && !cfg.doPP1
+              && cfg.b1 == 100000 && cfg.b2 == 3000000 && cfg.stage2Mode == STAGE2_AUTO
+              && cfg.factoredTo == 70 && cfg.bias == 1.5 && cfg.testsSaved == 0
+              && cfg.aid.empty() && cfg.knownFactors.empty(),
+           "W2 Pminus1= with B2 > B1 under stages = 1: its own bounds, stage 2 left to them;"
+           " nothing kept from W1");
+
+    ok = load1("Pplus1=1,2,4444091,-1,100000,3000000,2,72", e);
+    applyEntry(cfg, configured, e);
+    result(ok && !cfg.doPM1 && cfg.doPP1 && cfg.pp1Runs == vector<u32>{2}
+              && cfg.b1 == 100000 && cfg.b2 == 3000000 && cfg.stage2Mode == STAGE2_AUTO
+              && cfg.factoredTo == 72,
+           "W3 Pplus1= under method = both, stages = 1: P+1 only, its nth_run the one run,"
+           " stage 2 left to its bounds");
+
+    Config both = configured;
+    both.stage2Mode = STAGE2_ON;             // stages = both
+    ok = load1("Pminus1=1,2,4444091,-1,100000,0", e);
+    applyEntry(cfg, both, e);
+    result(ok && cfg.b1 == 100000 && cfg.b2 == 100000 && cfg.stage2Mode == STAGE2_AUTO,
+           "W4 Pminus1= with B2 = 0 under stages = both: B2 == B1, stage 1 alone");
+
+    ok = load1("4444091", e);
+    applyEntry(cfg, configured, e);
+    result(ok && cfg.doPM1 && cfg.doPP1 && cfg.pp1Runs == vector<u32>{1, 2, 3}
+              && cfg.b1 == 12345 && cfg.b2 == 0 && cfg.stage2Mode == STAGE2_OFF
+              && cfg.factoredTo == 70 && cfg.bias == 1.5 && cfg.testsSaved == 0
+              && cfg.aid.empty() && cfg.knownFactors.empty() && !cfg.b2StartIgnored,
+           "W5 bare exponent after those: config.txt's method, runs, bounds, stages,"
+           " TF depth and bias, all back");
+
+    ok = load1("Pminus1=1,2,4444091,-1,100000,3000000,73,200000", e);
+    applyEntry(cfg, configured, e);
+    result(ok && cfg.factoredTo == 73 && cfg.b2StartIgnored && cfg.ignoredB2Start == 200000,
+           "W6 Pminus1='s sieve_depth wins; its B2_start is carried, to be warned about");
+
+    ok = load1("Pfactor=1,2,4444091,-1,67,0", e);
+    applyEntry(cfg, configured, e);
+    const bool zeroSaved = ok && cfg.bias == 1.5 && cfg.testsSaved == 0;
+    Config autoTf = configured;
+    autoTf.factoredTo = 0;                   // factored_to = auto
+    ok = load1("4444091", e);
+    applyEntry(cfg, autoTf, e);
+    result(zeroSaved && ok && cfg.factoredTo == DEFAULT_FACTORED_TO,
+           "W7 tests_saved 0 leaves config.txt's bias; factored_to = auto falls to the default");
   }
 
   filesystem::remove(TEST_FILE);

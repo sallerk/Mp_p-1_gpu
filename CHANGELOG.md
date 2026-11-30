@@ -4,10 +4,13 @@
 
 **A GPU kernel that fails to compile now ends the job with a `FAILED:` line
 instead of aborting the program, a resumed job no longer reports its finished
-runs again, a finished job's save files are deleted, and a lock file this
-program lets go of is gone at once even while another program has it open.**
-No arithmetic changed: residues and `results.txt` lines are identical to
-1.9.10's apart from the version and timestamp.
+runs again, a finished job's save files are deleted, a lock file this program
+lets go of is gone at once even while another program has it open, and an
+assignment line now always wins over `config.txt`.** No arithmetic changed:
+residues are identical to 1.9.10's, and so is the `results.txt` line of every
+run both versions make, apart from the version and timestamp. What changed is
+which runs two kinds of entry get; see "an assignment line now always wins
+over config.txt" below.
 
 ### a kernel that failed to compile aborted the program
 
@@ -95,6 +98,42 @@ name goes as the lock is let go. Nothing else changed: however the program
 ends, Windows still removes its lock, and on a drive without POSIX deletes
 (FAT32, exFAT) the lock behaves as before.
 
+### an assignment line now always wins over config.txt
+
+1.9.6 to 1.9.10 said so -- "THE LINE WINS over config.txt, without exception"
+-- but two settings still beat the line:
+
+- **`method` on a `Pfactor=` line.** 1.9.3 made `Pminus1=` and `Pplus1=` run
+  only the method they name, but left `Pfactor=` following `config.txt`'s
+  `method`, on the reasoning that it asks for "enough factoring", not for one
+  method. But PrimeNet issues it as a P-1 assignment, and the shipped
+  `method = both` ran three P+1 runs ahead of the P-1 it asked for, each
+  writing its own `"worktype":"P+1"` line; `method = pp1` ran no P-1 at all.
+  A `Pfactor=` line now runs P-1 alone, as `Pminus1=` does, and `method`
+  applies to a bare exponent only.
+- **`stages = 1`** (or `stage2 = no`) dropped the stage 2 of a `Pminus1=` or
+  `Pplus1=` line whose B2 is above its B1, and the result reported `b1` alone.
+  The line's own B1/B2 now decide: stage 2 runs exactly when B2 is above B1,
+  whatever `stages` says. The other direction already held -- a line asking
+  for B1 alone ran stage 1 alone even with `stages = both`.
+
+Nothing changes for a `config.txt` with `method = pm1` and `stages` at `auto`
+or `both`. Where a line carries no value, `config.txt` still fills it in: a
+`Pfactor=` line has no bounds, so `b1`, `b2` and `stages` apply to it, and a
+bare exponent runs entirely on `config.txt`.
+
+The rule now lives in one function, `applyEntry`, which the queue and the
+`--bounds`/`--tune` peek both call; the peek used to copy only part of it, and
+left out the line's method and `nth_run`. A note at the start of a job says
+when the line overrules `method` or `stages`. The method note used to print
+for every `Pminus1=` and `Pplus1=` line, even when `method` agreed with it.
+
+The tests missed both cases because the acceptance matrix pins `method = pm1`
+and `stages = both`, the two values under which neither conflict can show. A
+new matrix scenario, `override`, runs every line type under `method = both`
+and `stages = 1`, and a new self-test section sets each line value against a
+conflicting `config.txt` value.
+
 ### documentation corrected
 
 Every text file was proofread against the code. The corrections that change
@@ -105,24 +144,25 @@ what a reader would do:
 - In `worktodo.txt` only a line that starts with `#` is a comment. A `#`
   after an entry makes the line malformed, where the docs said `#` worked as
   in `config.txt`.
-- `stages = 1` in `config.txt` still drops the stage 2 of a `Pminus1=` or
-  `Pplus1=` line whose B2 is above its B1. The docs said such a line always
-  wins.
 - `config.txt` called `pm1` the default `method`, but the template sets
-  `both`, which runs P+1 before P-1 on a bare exponent or a `Pfactor=` line.
-  `pm1` is the value compiled in, used only when the key is absent. The
-  template's value is unchanged.
+  `both`, which runs P+1 before P-1 on a bare exponent. `pm1` is the value
+  compiled in, used only when the key is absent. The template's value is
+  unchanged.
 - `config.txt` now describes `checkpoint`, `checkpoint_file` and
   `verify_fft`, the three keys it left out.
 - `ATTRIBUTION.md` now credits `sha3.{h,cpp}` to D. Richard Hipp (2-clause
   BSD, with its notice) and `md5.cpp` to Colin Plumb (public domain). Both
   were listed as gpuowl's.
+- `-h` still said to put the exponent in `config.txt`, which has refused it
+  since 1.4, and that a bare `--tune` targets the exponent there; both now say
+  `worktodo.txt`.
 
 ### verified
 
 The full `--selftest` passes on the final binary, with new checks of the
-reported-runs record, of which save files a finished job deletes, and of a lock
-let go while another program has it open. Compiler warnings are unchanged from
+reported-runs record, of which save files a finished job deletes, of a lock
+let go while another program has it open, and of which of line and
+`config.txt` wins for each setting. Compiler warnings are unchanged from
 1.9.10's. With the binary itself, against the released 1.9.10:
 
 - **Kernels that do not compile** (a tune-config option the driver rejects):
@@ -157,6 +197,18 @@ let go while another program has it open. Compiler warnings are unchanged from
   own lock call ran. In 20 runs each, it failed with `PermissionError` every
   time against 1.9.10 and against 1.9.11 before the fix, and took the lock
   every time against 1.9.11, with no lock file left behind.
+- **An assignment line against a conflicting `config.txt`,** at M1000003,
+  against the 1.9.11 build from before the change. Under `method = both` a
+  `Pfactor=` line wrote four result lines before (three P+1, then P-1) and
+  one P-1 line now. Under `stages = 1` a `Pminus1=` and a `Pplus1=` line with
+  B2 above B1 reported `b1` alone before and their `b2` now; the P-1 line is
+  identical to the same line run under `stages = auto`. A bare exponent under
+  `method = both` or `stages = 1`, a `Pfactor=` line under `stages = 1`, a
+  `Pminus1=` line under `stages = auto`, and one asking for B1 alone under
+  `stages = both` wrote identical lines in both. `--bounds` on a `Pplus1=`
+  line under `method = pm1` now shows its P+1 bounds. The new `override`
+  matrix scenario fails on the earlier build (11 result lines for 8) and
+  passes on this one; `accept` passes, all 70 lines and 63 refusals.
 - **A live PrimeNet assignment:** AutoPrimeNet 2.0.2 fetched a P-1 job
   (B1=5000000, B2=150000000) and reported its result, which PrimeNet accepted.
   It ran on the build before the lock fix, with both programs sharing

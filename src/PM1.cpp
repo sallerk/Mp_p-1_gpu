@@ -79,9 +79,9 @@ static Nat gcdWithProgress(const Nat& v, const Nat& Mp, u32 phase, const char* w
   // function because callers thread it through for their own other prints)
   // and no way to throw GcdAborted out of a call already in flight. The best
   // available check is immediately before the call: if Ctrl-C landed while
-  // this phase was starting up, honor it before spending gcdGmp's ~12s
-  // production-scale worst case on an answer that will be thrown away
-  // anyway. See gcdGmp's comment in Gcd.cpp for why that worst case is small
+  // this phase was starting up, honor it before spending gcdGmp's seconds
+  // (12.5s at p ~ 82.5M, about 30s at twice that) on an answer that will be
+  // thrown away anyway. See gcdGmp's comment in Gcd.cpp for why that is short
   // enough now that running one already-started call to completion is an
   // acceptable trade.
   Nat g;

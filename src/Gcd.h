@@ -83,9 +83,9 @@ Nat gcdGmp(const Nat& a, const Nat& b);
 // nothing can throw GcdAborted out of it. PM1.cpp's gcdWithProgress checks
 // gInterrupted itself immediately before calling gcd() instead, so a Ctrl-C
 // that lands before the call still takes effect; one already in flight now
-// runs to completion, capped at gcdGmp's own measured worst case (~12s at
-// production scale) rather than gcdHalf's (~140s) -- see gcdGmp's comment in
-// Gcd.cpp. This hook and GcdAborted remain fully live for anything that
+// runs to completion -- 12.5s at p ~ 82.5M rather than gcdHalf's ~140s, and
+// about 30s at twice that exponent; see gcdGmp's comment in Gcd.cpp. This
+// hook and GcdAborted remain fully live for anything that
 // calls gcdHalf directly (its own self-tests do). See main.cpp's
 // finishStage1Gcd for the overlapped background gcd's own join.
 extern thread_local std::function<bool(size_t bitsNow, size_t bitsStart, u64 muls)> gGcdProgress;

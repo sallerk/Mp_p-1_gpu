@@ -5,6 +5,9 @@
     ./Mp_p-1_gpu > run.log 2>&1
     python tools/checkmatrix.py accept [--exe ./Mp_p-1_gpu] [--log run.log]
 
+The scenario is accept, resume or override; genmatrix.py says what config.txt
+each one needs.
+
 Compares every results.txt line against the predicted status, factor set and
 field set; asserts a set of log properties; and then feeds each REJECT line
 through the program one at a time, since the queue is fail-fast and a bad line
@@ -138,8 +141,60 @@ def check_results(cases, log):
             fails.append((i, e["line"], prob))
     return fails
 
+def check_override(cases):
+    """The override scenario: config.txt conflicts with every assignment line.
+    An entry can write several lines here -- a bare exponent under
+    method = both writes one per P+1 run, then P-1's -- so the expected lines
+    are matched in order, entry by entry, rather than one per entry."""
+    raws = [l.strip() for l in open("results.txt") if l.strip()]
+    got  = [json.loads(l) for l in raws]
+    want = [(c, r) for c in cases for r in c["results"]]
+    fails = []
+    if len(got) != len(want):
+        fails.append((0, f"{len(got)} result lines, expected {len(want)}", []))
+    for i, ((c, r), g) in enumerate(zip(want, got), 1):
+        prob = []
+        if g["worktype"] != r["worktype"]:
+            prob.append(f'worktype {g["worktype"]} != {r["worktype"]}')
+        if g["b1"] != r["b1"]:
+            prob.append(f'b1 {g["b1"]} != {r["b1"]}')
+        if r["b2"] and g.get("b2") != r["b2"]:
+            prob.append(f'b2 {g.get("b2")} != {r["b2"]}')
+        if not r["b2"] and "b2" in g:
+            prob.append(f'b2 {g["b2"]} present, expected stage 1 alone')
+        if ("d" in g) != (bool(r["b2"]) and r["worktype"] == "P-1"):
+            prob.append(f'd present={"d" in g}')
+        if r["factors"] is not None:
+            want_f = sorted(r["factors"], key=int)
+            have_f = sorted(g.get("factors", []), key=int)
+            if have_f != want_f:
+                prob.append(f"factors {have_f} != {want_f}")
+            if g["status"] != ("F" if want_f else "NF"):
+                prob.append(f'status {g["status"]}')
+        print(f'{i:>3}  {g["worktype"]:4} {g["status"]:3} b1={g["b1"]:<4} '
+              f'b2={str(g.get("b2", "-")):<5} {c["note"][:52]}')
+        if prob:
+            fails.append((i, c["line"], prob))
+    return fails
+
 def check_log(cases, log, scenario):
     """Properties of the run as a whole, not of any one line."""
+    if scenario == "override":
+        return [
+            ("the keyword's method beat method = both on the three P-1 lines",
+             log.count("P-1 only, named by the assignment keyword") == 3),
+            ("... and on the P+1 line",
+             log.count("P+1 only, named by the assignment keyword") == 1),
+            ("a line's own B2 beat stages = 1, on both lines that ask for stage 2",
+             log.count("stage 2 to B2 = 2000, named by the assignment line") == 2),
+            ("stages = 1 still applies where the line carries no bounds",
+             log.count("stage 2 disabled (stages = 1)") == 2),
+            ("the line asking for B1 alone got stage 1 alone",
+             log.count("stage 2 not requested") == 1),
+            ("no crash and no hard failure",
+             "terminate called" not in log and "FAILED" not in log),
+            ("the queue drained completely", "worktodo.txt is empty" in log),
+        ]
     if scenario == "resume":
         # The program's own B2 extension: a completed stage-2 record being
         # reused rather than the range being re-walked. Distinct from a
@@ -236,7 +291,10 @@ def main():
     log = open(logfile, encoding="utf-8", errors="replace").read()
 
     print(f"=== {scenario}: results.txt, line by line ===")
-    fails = check_results(data["cases"], log)
+    if scenario == "override":
+        fails = check_override(data["cases"])
+    else:
+        fails = check_results(data["cases"], log)
 
     print("\n=== log ===")
     for name, ok in check_log(data["cases"], log, scenario):

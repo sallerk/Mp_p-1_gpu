@@ -126,8 +126,8 @@ touch:
 | `results_file` | where result lines are appended — `results.txt` by default |
 | `factored_to` | trial-factoring depth already done, in bits. `auto` (default) is a flat 75; it cannot be 0, which the bounds model would read as "never trial factored" |
 | `b1`, `b2` | `auto`, or explicit bounds |
-| `stages` | `auto`, `both`, or `1` for stage 1 only |
-| `method` | `pm1`, `pp1`, or `both` (P+1 first, then P-1). The shipped config.txt sets `both`; the compiled-in value, used only when the key is absent, is `pm1` |
+| `stages` | `auto`, `both`, or `1` for stage 1 only. A `Pminus1=` or `Pplus1=` line's own B1/B2 decide for it instead |
+| `method` | `pm1`, `pp1`, or `both` (P+1 first, then P-1). The shipped config.txt sets `both`; the compiled-in value, used only when the key is absent, is `pm1`. An assignment line runs the method its keyword names instead |
 | `pp1_runs` | comma-separated P+1 run numbers, default `1,2,3`. Only 1, 2 and 3 exist: start `2/7`, `6/5`, and a random pair. A `Pplus1=` line's `nth_run` is capped the same way |
 | `bias` | what a factor is worth to you, in units of one PRP test. The same coefficient as PrimeNet's `tests_saved`; **a `Pfactor=` line's own `tests_saved` overrides this** for that entry (0 means "P-1 already done" and is treated as absent). 2.0 matches a first-time test and 1.0 a double-check. The shipped config.txt sets 2.0; the compiled-in value, used only when the key is absent, is 1.0 |
 | `bounds_tolerance` | how much extra work to accept for a better chance |
@@ -154,20 +154,19 @@ A bare exponent is this program's own shorthand: such an
 entry runs entirely under `config.txt`'s settings — `method`, `b1`/`b2`,
 `bias`, `factored_to`, `stages` and the rest — with only the exponent coming
 from the queue. An assignment line supplies some of those itself, and what it
-supplies wins; see the sections below.
+supplies wins, without exception; see the sections below.
 
-**The assignment keyword picks the method.** A `Pminus1=` line runs P-1 and
-only P-1; a `Pplus1=` line runs P+1 and only P+1 — whatever `method` says in
-`config.txt`. The line names the work, so the line wins. A `Pfactor=` line
-and a bare exponent name no method and defer to `config.txt` as before,
-`Pfactor=` deliberately: it asks for "enough factoring to decide whether a
-primality test is worth running", not for one particular method, so
-`method = both` is still free to try P+1 alongside P-1 for it.
+**The assignment keyword picks the method.** A `Pfactor=` or `Pminus1=` line
+runs P-1 and only P-1; a `Pplus1=` line runs P+1 and only P+1 — whatever
+`method` says in `config.txt`. The line names the work, so the line wins.
+Only a bare exponent uses `method`.
 
 Before 1.9.3 the keyword was parsed and then ignored, so `method = both` ran
 a P+1 attempt against a `Pminus1=` assignment — work the assignment never
 asked for, and a `"worktype":"P+1"` line written to `results.txt` for a P-1
-assignment.
+assignment. Until 1.9.11 a `Pfactor=` line still followed `method`, so the
+shipped `method = both` ran three P+1 runs ahead of the P-1 that PrimeNet
+had assigned.
 
 `Pplus1=k,b,n,c,B1,B2,nth_run[,how_far_factored][,"known_factors"]` follows
 Prime95's shape, with `nth_run` required. `nth_run` selects the **starting
@@ -338,9 +337,9 @@ stage-1-only result. Stage 2's B1 floor of 105 does not apply, since no stage 2
 follows: `Pminus1=1,2,4444091,-1,10,0` is a small job rather than an
 impossible one.
 
-The reverse does not hold: `stages = 1` (or `stage2 = no`) in `config.txt`
-still drops the stage 2 of a line whose `B2` is above its `B1`, and the result
-reports `b1` alone.
+The same holds the other way: a line whose `B2` is above its `B1` runs stage 2
+even with `stages = 1` (or `stage2 = no`) in `config.txt`. Until 1.9.11 that
+setting dropped the line's stage 2, and the result reported `b1` alone.
 
 `Pplus1=` needs the `B2` field too, and `nth_run` follows it — write `B2 = 0`
 there for stage 1 alone.
@@ -388,12 +387,13 @@ needed. What "finished" means, and what happens otherwise:
 
 `--bounds` and `--tune` read the queue's first entry (without consuming it)
 to know which exponent to scope themselves to, the same role `config.txt`'s
-`exponent` key used to play. They apply that entry's own bounds,
-trial-factoring depth and `tests_saved` too, so they report on the job's own
-values rather than the same exponent under `config.txt`'s. The line's method
-and `nth_run` are not applied. With `b1`/`b2` pinned, `--bounds` says so and
-skips the tolerance sweep, which cannot mean anything when there is only one
-candidate.
+`exponent` key used to play. They apply the rest of the entry exactly as the
+run does — its bounds, trial-factoring depth, `tests_saved`, method and
+`nth_run` — so they report on the job's own values rather than the same
+exponent under `config.txt`'s; a `Pplus1=` line gets its P+1 section, for its
+one run. Until 1.9.11 the method and `nth_run` were left out. With `b1`/`b2`
+pinned, `--bounds` says so and skips the tolerance sweep, which cannot mean
+anything when there is only one candidate.
 
 ## Command line
 
@@ -778,8 +778,9 @@ underlying multiply — see the comment above `choosePP1Bounds` in
 `src/Bounds.h`), but still shares P-1's `stage2_d`/`stage2_w` pairing *shape*
 — a GPU-memory budget decision (one T-table sized for whichever method needs
 the smaller B1), not a cost-model gap. `stages` still switches stage 2 off
-for both methods at once. Checkpointing and
-interrupted-walk resume work the same way as P-1's, per start:
+for both methods at once, for an entry without bounds of its own.
+Checkpointing and interrupted-walk resume work the same way as P-1's, per
+start:
 `pp1_<exponent>_b1_<B1>_n<num>d<den>.save` (stage 1, e.g. `_n2d7` for start
 2/7) and `pp1_<exponent>_s2_<B1>_<B2>_s<id>.save` (stage 2, where
 `id = num*256 + den`, so `s519` for 2/7). They are deleted with the P-1 files
@@ -994,8 +995,8 @@ the real length instead of reusing the job's.
   config.txt having always said so.
 - **P+1 is a secondary mode.** Its yield per unit work is well below P-1's.
   `pm1` is the compiled-in `method`, but the shipped config.txt sets `both`,
-  which runs P+1 before P-1 on every bare exponent and `Pfactor=` line; set
-  `method = pm1` for P-1 alone.
+  which runs P+1 before P-1 on every bare exponent (an assignment line runs
+  the method its keyword names); set `method = pm1` for P-1 alone.
 - **`method = both` does not stop early across methods.** Finding a factor in
   P+1 skips that method's own remaining runs and its stage 2 (a factor
   already in hand makes more searching wasted work) — but P-1 still runs

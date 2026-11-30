@@ -1,9 +1,10 @@
 // Copyright (C) Mp_p-1_gpu
 //
 // worktodo.txt: the exponent queue. One entry per line, top to bottom,
-// processed in order; '#' starts a comment, blank lines are ignored -- same
-// convention as config.txt. A bare integer is this program's own shorthand
-// for "factor M_p, everything else from config.txt".
+// processed in order; a line starting with '#' is a comment and blank lines
+// are ignored. Unlike in config.txt, a '#' after an entry does not start a
+// comment: the line is malformed. A bare integer is this program's own
+// shorthand for "factor M_p, everything else from config.txt".
 //
 // A line can also be a Pfactor=, Pminus1= or Pplus1= assignment, the shape
 // AutoPrimeNet (https://github.com/tdulcet/AutoPrimeNet) and Prime95 itself
@@ -14,9 +15,11 @@
 // carry an assignment ID and known factors, echoed back into results.txt so
 // AutoPrimeNet's own upload step stays consistent with what PrimeNet expects.
 //
-// Most config.txt settings (bias, stages, ...) apply to every entry alike.
-// `method` is the exception: a Pminus1= or Pplus1= line names the method
-// itself, and then only that method runs. See WorktodoEntry::Method.
+// Where a line carries a value -- the method its keyword names, B1/B2, the
+// trial-factoring depth, tests_saved, nth_run -- THE LINE WINS over
+// config.txt, without exception; config.txt fills in only what the line
+// leaves out. A bare exponent carries nothing but itself and runs entirely on
+// config.txt. See applyEntry below.
 //
 // This program never talks to PrimeNet itself; AutoPrimeNet is a separate
 // process that reads/writes these same two files.
@@ -31,28 +34,31 @@
 #include <vector>
 
 class FileLock;
+struct Config;
 
 struct WorktodoEntry {
   u32 exponent = 0;
   u32 lineNo = 0;   // physical line in the file, used to remove exactly this entry
   std::string line; // its text, trimmed -- for messages that ask a person to act on it
 
-  // Which method this entry demands. A Pminus1=/Pplus1= line names one, and
-  // then ONLY that one runs, whatever config.txt's `method` says -- the
-  // assignment is an instruction, not a hint. Before 1.9.3 the keyword was
-  // parsed and then ignored, so `method = both` ran a P+1 attempt against a
-  // Pminus1= assignment: work the assignment never asked for, and a
-  // "worktype":"P+1" line written to results.txt for a P-1 assignment.
+  // Which method this entry demands. Every assignment keyword names one --
+  // Pfactor= and Pminus1= mean P-1, Pplus1= means P+1 -- and then ONLY that
+  // one runs, whatever config.txt's `method` says: the assignment is an
+  // instruction, not a hint. Before 1.9.3 the keyword was parsed and then
+  // ignored, so `method = both` ran a P+1 attempt against a Pminus1=
+  // assignment: work the assignment never asked for, and a "worktype":"P+1"
+  // line written to results.txt for a P-1 assignment. Pfactor= went on
+  // deferring to config.txt until 1.9.11, on the reasoning that it asks for
+  // "enough factoring", not for one method -- but PrimeNet issues it as a P-1
+  // assignment, and `method = both` ran three P+1 runs ahead of the P-1 it
+  // asked for.
   //
-  // A bare exponent names no method and falls back to config.txt. So does
-  // Pfactor=, deliberately: that keyword asks for "enough factoring to decide
-  // whether a primality test is worth running", not for one particular method,
-  // so `method = both` remains free to try P+1 as well.
+  // Only a bare exponent names no method, and it uses config.txt's.
   enum Method { FROM_CONFIG, PM1_ONLY, PP1_ONLY };
   Method method = FROM_CONFIG;
 
-  // Set only by a Pfactor=/Pminus1= line; a bare-integer line leaves every
-  // field below at its default, identical to today's behavior.
+  // Set only by an assignment line; a bare-integer line leaves every field
+  // below at its default.
   std::string aid;                        // "" == none (32 hex chars in the file)
 
   bool hasAssignedBounds = false;         // true for Pminus1= and Pplus1=
@@ -164,16 +170,33 @@ void forgetReported(const std::string& path, u32 exponent, const std::string& ai
                     const std::vector<WorktodoEntry>& left);
 
 // Which B1/B2 a queued entry actually runs at: the entry's own assigned
-// bounds (Pminus1=) whenever it has them, else whatever config.txt says
-// (configuredB1/B2 -- 0 means "auto", same meaning it always has). Pulled
-// out of the queue loop in main.cpp so this precedence decision -- changed
-// twice already in one session -- has one place to test instead of none.
+// bounds (Pminus1=, Pplus1=) whenever it has them, else whatever config.txt
+// says (configuredB1/B2 -- 0 means "auto", same meaning it always has).
+// Pulled out of the queue loop in main.cpp so this precedence decision --
+// changed twice already in one session -- has one place to test instead of
+// none.
 struct ResolvedBounds { u64 b1, b2; };
 ResolvedBounds resolveBounds(const WorktodoEntry& entry, u64 configuredB1, u64 configuredB2);
+
+// The settings one queued entry runs under: config.txt's, as loaded
+// (`configured`), with everything the line itself carries taking precedence.
+// THE LINE ALWAYS WINS; config.txt fills in only what the line leaves out:
+//   method       Pfactor= and Pminus1= run P-1 only, Pplus1= P+1 only
+//   pp1_runs     a Pplus1= line's nth_run replaces the list
+//   b1, b2       a Pminus1=/Pplus1= line's own (resolveBounds)
+//   stages       a line with its own B1/B2 runs stage 2 exactly when B2 > B1
+//   factored_to  the line's how_far_factored or sieve_depth, when in range
+//   bias         a Pfactor= line's tests_saved, when non-zero
+// and the entry's identity: exponent, AID, known factors, B2_start. Every one
+// of those fields is set afresh from `configured` or the line, never left
+// over from the previous entry. The queue loop and the --bounds/--tune peek
+// both call this, so the two describe the same job.
+void applyEntry(Config& cfg, const Config& configured, const WorktodoEntry& entry);
 
 // Self-test: round-trip parsing (bare entries, Pfactor=/Pminus1= assignments,
 // comments, blank lines, order), consumeWorktodoEntry correctness, malformed-
 // line and missing-file handling, the no-trailing-newline-on-the-last-line
-// edge case, the lock shared with AutoPrimeNet, the reported-runs record, and
-// deleting a finished job's save files. No GPU.
+// edge case, the lock shared with AutoPrimeNet, the reported-runs record,
+// deleting a finished job's save files, and which of line and config.txt
+// wins for each setting (applyEntry). No GPU.
 int runWorktodoTests();
