@@ -136,7 +136,13 @@ set SRCS=^
 rem  No /Isrc: Windows include lookup is case-insensitive, so putting src\ on the
 rem  include path makes the CRT's <csignal> -> <signal.h> resolve to our own
 rem  src\Signal.h. Quoted includes already search the including file's directory.
+rem  /d1trimfile cuts this folder off every __FILE__. MSVC writes a header's
+rem  __FILE__ as an absolute path (assert's message, CHECK1/CHECK2 in clwrap.h),
+rem  so without it the exe carries the folder it was built in, Windows account
+rem  name included. %~dp0 ends in "\"; the "\\" before the closing quote hands
+rem  cl one trailing backslash. Undocumented; cl 19.40 (VS 2022 17.10) honours it.
 cl /nologo /O2 /EHsc /std:c++20 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX ^
+   "/d1trimfile:%~dp0\" ^
    /I"%GMP_INC%" /Fe:Mp_p-1_gpu.exe /Fo:build\ %SRCS% "%GMP_LIB%"
 if errorlevel 1 ( echo. & echo BUILD FAILED & exit /b 1 )
 
