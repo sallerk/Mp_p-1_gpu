@@ -264,6 +264,14 @@ int runResultsTests() {
   // Does not divide M4444091 -- what only a broken gcd could hand the writer.
   const std::vector<FoundFactor> notDivisor{factor("55277543419074012358186647", false, false)};
 
+  // MP_SELFTEST_RESULT_LINES=<file> appends every line emitted below to that
+  // file, for tools/apncheck.py to hand to AutoPrimeNet's own parser. These
+  // checks can only hold the lines to this program's idea of the format: the
+  // status "C" line of 1.9.10 and 1.9.11 passed them all, and mersenne.org
+  // refused it and AutoPrimeNet would not send it.
+  const char* const linesFile = getenv("MP_SELFTEST_RESULT_LINES");
+  int linesKept = 0;
+
   bool lastWrote = false;                      // what the last emit's writer returned
   auto emit = [&](const Config& cfg, const char* wt, u64 b1, u64 b2,
                   const std::vector<FoundFactor>& fs, const Pp1Start* st, u32 d) {
@@ -277,6 +285,12 @@ int runResultsTests() {
       fclose(f);
     }
     while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) { out.pop_back(); }
+    if (linesFile && *linesFile && !out.empty()) {
+      if (FILE* lf = fopen(linesFile, "ab")) {
+        if (fprintf(lf, "%s\n", out.c_str()) > 0) { ++linesKept; }
+        fclose(lf);
+      }
+    }
     return out;
   };
 
@@ -632,6 +646,10 @@ int runResultsTests() {
   }
 
   remove(PATH);
+  if (linesFile && *linesFile) {
+    printf("\n  %d result line(s) appended to %s (MP_SELFTEST_RESULT_LINES)\n",
+           linesKept, linesFile);
+  }
   printf("\nG8: %d/%d checks passed.\n", checks - failures, checks);
   return failures == 0 ? 0 : 1;
 }
