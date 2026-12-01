@@ -258,39 +258,50 @@ void usage() {
 
 
 // A factor the assignment itself already declared (Worktodo.h's known_factors)
-// is not a discovery. Its k is B1-smooth by construction -- that is why it is
-// on file -- so it drops out of the stage-1 gcd of any run whose bounds reach
-// it, every single time. Left alone it ended the job as a "factor found",
-// skipped the stage 2 the assignment had asked for, and wrote a status "F"
-// line submitting a factor PrimeNet has held for years. Prime95 avoids the
-// question by dividing known factors out of the number before it starts; this
-// program factors M_p whole, so it drops them from the result instead --
-// clearing foundFactor with them, so the run carries on looking for something
-// new rather than stopping on an old one.
-bool isKnownFactor(const Config& cfg, const FoundFactor& ff) {
-  const std::string d = ff.value.dec();
-  for (const std::string& k : cfg.knownFactors) { if (k == d) { return true; } }
-  return false;
-}
-
+// is not a discovery, but it turns up in any gcd whose bounds reach its k.
+// splitFactors trial-divides only up to k = 2e7, about 52 bits at the
+// wavefront, so a known factor above that is never split off on its own: it
+// stays inside the divisor left whole, next to any new factor from the same
+// gcd. Left in, it ended the job as a "factor found", skipped the stage 2
+// the assignment had asked for, and submitted a factor PrimeNet already holds;
+// inside a composite it also made a line mersenne.org refused. Prime95 avoids
+// the question by dividing known factors out of the number before it starts;
+// this program factors M_p whole, so it divides them out of what each gcd
+// found instead (withoutKnownFactors, by value) -- and clears foundFactor when
+// nothing new is left, so the run carries on looking rather than stopping on
+// an old factor.
+//
 // Every stage result of both methods has the same two members, and every one
 // of them can rediscover a known factor.
 template <typename Result>
 void dropKnownFactors(const Config& cfg, Result& res) {
   if (cfg.knownFactors.empty() || !res.foundFactor) { return; }
-  std::vector<FoundFactor> keep;
-  for (const FoundFactor& ff : res.factors) {
-    if (isKnownFactor(cfg, ff)) {
-      log("  M%u: %s is already a known factor of this assignment --\n"
-          "      rediscovered, not discovered, so it is not reported as a find\n"
-          "      and does not end the run.\n",
-          cfg.exponent, ff.value.dec().c_str());
-    } else {
-      keep.push_back(ff);
+  std::vector<std::string> divided;
+  res.factors = withoutKnownFactors(res.factors, cfg.knownFactors, cfg.exponent, &divided);
+  res.foundFactor = !res.factors.empty();
+  for (const std::string& k : divided) {
+    log("  M%u: %s is already a known factor of this assignment -- divided\n"
+        "      out of what the gcd found, and not reported as a find\n",
+        cfg.exponent, k.c_str());
+  }
+  if (!divided.empty() && !res.foundFactor) {
+    log("  M%u: nothing else in this gcd, so it does not count as a find\n", cfg.exponent);
+  }
+}
+
+// Every divisor here comes out of gcd(..., M_p), so one that fails
+// 2^p == 1 (mod value) means broken gcd or splitting code. It must never reach
+// results.txt as a factor: the job fails instead, with its line still queued.
+// Checked before the worktodo lock is taken, so nothing waits on it.
+void requireDivisors(const Config& cfg, const std::vector<FoundFactor>& factors) {
+  for (const FoundFactor& ff : factors) {
+    if (!ff.dividesMp) {
+      throw std::runtime_error(ff.value.dec() + " came out of the gcd but does not divide M"
+                               + std::to_string(cfg.exponent) + " -- this is a bug, please"
+                               " report it. Nothing was written to " + cfg.resultsFile
+                               + ", and the line stays queued");
     }
   }
-  res.factors.swap(keep);
-  res.foundFactor = !res.factors.empty();
 }
 
 // Console AND log reporting -- this is the single most important line an
@@ -317,7 +328,8 @@ void announceFactors(const Config& cfg, const std::vector<FoundFactor>& factors)
       log("  *** M%u has a COMPOSITE divisor: %s ***\n",
           cfg.exponent, ff.value.dec().c_str());
       log("      %zu bits; could not be split -- its factors have k larger\n"
-          "      than the trial-division limit\n", ff.value.bits());
+          "      than the trial-division limit. Reported as it is, in \"factors\";\n"
+          "      mersenne.org splits it\n", ff.value.bits());
     } else {
       log("  !!! %s does NOT divide M%u -- this is a bug, please report\n",
           ff.value.dec().c_str(), cfg.exponent);
@@ -781,6 +793,7 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
       dropKnownFactors(cfg, pr);
       if (pr.foundFactor) {
         announceFactors(cfg, pr.factors);
+        requireDivisors(cfg, pr.factors);
         lockForResult();
         mustAppend(writeResultJson(cfg, "P+1", pp1B1, pp1B1, pr.factors, &start, 0),
                    runName, pp1B1, pp1TargetB2, true);
@@ -811,6 +824,7 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
         dropKnownFactors(cfg, s2);
         if (s2.foundFactor) {
           announceFactors(cfg, s2.factors);
+          requireDivisors(cfg, s2.factors);
           lockForResult();
           mustAppend(writeResultJson(cfg, "P+1", pp1B1, pp1Bounds.b2, s2.factors, &start, 0),
                      runName, pp1B1, pp1TargetB2, true);
@@ -885,7 +899,8 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
   // already started it, so it stops it instead.
   //
   // The known-factor filter has to happen HERE, not in main's later
-  // dropKnownFactors: a rediscovered known factor is dropped and the job goes
+  // dropKnownFactors: a gcd holding nothing but known factors -- on their own
+  // or inside a divisor that could not be split -- is no find, and the job goes
   // on to stage 2, which is exactly how a line reaches stage 2 in the first
   // place. Aborting on the raw gcd result would silently turn those runs into
   // no-factor results.
@@ -902,13 +917,13 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
     gcdTask = std::async(std::launch::async, [&r, &cfg, &stage1Won] {
       finishStage1Gcd(r, cfg.exponent, false, /*announce=*/false);
       // A pure read of r: the reporting path on the main thread still runs
-      // dropKnownFactors itself, so nothing here mutates or logs. Composite
-      // divisors count too -- a status C result ends the job just as a prime
-      // one does.
-      if (r.foundFactor) {
-        for (const FoundFactor& ff : r.factors) {
-          if (!isKnownFactor(cfg, ff)) { stage1Won.store(true); break; }
-        }
+      // dropKnownFactors itself, so nothing here mutates or logs. Both ask
+      // withoutKnownFactors the same question, so they cannot disagree. A
+      // composite divisor counts as a find just as a prime one does, unless
+      // known factors are all it holds.
+      if (r.foundFactor
+          && !withoutKnownFactors(r.factors, cfg.knownFactors, cfg.exponent).empty()) {
+        stage1Won.store(true);
       }
     });
   }
@@ -921,6 +936,7 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
     printf("\n");
     if (r.foundFactor) {
       announceFactors(cfg, r.factors);
+      requireDivisors(cfg, r.factors);
       lockForResult();
       mustAppend(writeResultJson(cfg, "P-1", r.b1Used, r.b1Used, r.factors, nullptr, 0),
                  "P-1", b1, pm1TargetB2, true);
@@ -995,6 +1011,7 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
                "  finished and is discarded\n");
       }
       announceFactors(cfg, r.factors);
+      requireDivisors(cfg, r.factors);
       lockForResult();
       mustAppend(writeResultJson(cfg, "P-1", r.b1Used, r.b1Used, r.factors, nullptr, 0),
                  "P-1", b1, pm1TargetB2, true);
@@ -1031,6 +1048,7 @@ static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Qu
     dropKnownFactors(cfg, s2);
     if (s2.foundFactor) {
       announceFactors(cfg, s2.factors);
+      requireDivisors(cfg, s2.factors);
       lockForResult();
       mustAppend(writeResultJson(cfg, "P-1", b1, bounds.b2, s2.factors, nullptr, shape.d),
                  "P-1", b1, pm1TargetB2, true);

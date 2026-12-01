@@ -132,11 +132,11 @@ bool parseKnownFactors(const string& field, u32 exponent, vector<string>& out, s
     }
     // Being made of digits is not enough. This list is echoed verbatim into
     // results.txt as "known-factors", where it is a CLAIM about M_p that
-    // PrimeNet reads -- and it is the ONLY thing the program does with it, so
-    // a typo here had nothing downstream that could notice. 2^p == 1 (mod f)
-    // is exactly "f divides 2^p - 1"; it costs microseconds, and it is the
-    // same test PM1.cpp's describe() already applies to every factor this
-    // program reports on its own account.
+    // PrimeNet reads, and nothing downstream would notice a typo: dividing it
+    // out of what a gcd finds (PM1.cpp's withoutKnownFactors) would just find
+    // nothing to divide. 2^p == 1 (mod f) is exactly "f divides 2^p - 1"; it
+    // costs microseconds, and it is the same test PM1.cpp's describe() already
+    // applies to every factor this program reports on its own account.
     Nat f;
     if (!fromDecimal(one, f) || f < Nat(3) || !powMod(Nat(2), Nat(exponent), f).isOne()) {
       what = "known factor " + one + " does not divide M" + to_string(exponent);

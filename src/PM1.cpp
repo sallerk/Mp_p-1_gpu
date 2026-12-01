@@ -179,8 +179,52 @@ std::vector<FoundFactor> splitFactors(const Nat& g, u32 exponent, u64 maxK) {
     }
   }
 
-  // Whatever is left: prime (report it) or an unsplit composite (say so).
+  // Whatever is left: prime, or a composite reported whole (mersenne.org
+  // splits composites itself).
   if (!rem.isOne() && !rem.isZero()) { out.push_back(describe(rem, exponent)); }
+  return out;
+}
+
+std::vector<FoundFactor> withoutKnownFactors(const std::vector<FoundFactor>& found,
+                                             const std::vector<std::string>& known,
+                                             u32 exponent,
+                                             std::vector<std::string>* divided) {
+  // By value, not by spelling: "0016004369" is 16004369. Worktodo.cpp has
+  // already checked each entry is a divisor of M_p of at least 3; anything
+  // below 2 could never be divided out (and 0 is no divisor), so it is skipped.
+  std::vector<std::pair<std::string, Nat>> ks;
+  for (const std::string& s : known) {
+    Nat k;
+    if (fromDecimal(s, k) && cmp(k, Nat(2)) >= 0) { ks.emplace_back(s, std::move(k)); }
+  }
+
+  std::vector<FoundFactor> out;
+  for (const FoundFactor& ff : found) {
+    // 0 and 1 are never found (splitFactors stops at 1), and 0 would never
+    // stop dividing: gcd(0, k) is k.
+    if (ff.value.isZero() || ff.value.isOne()) { out.push_back(ff); continue; }
+    Nat rem = ff.value;
+    bool changed = false;
+    for (const auto& [text, k] : ks) {
+      // Dividing out gcd(rem, k) rather than k itself also handles an entry
+      // that is not prime -- Worktodo.cpp checks only that it divides M_p --
+      // and shares just part of itself with this divisor. For a prime entry
+      // it is the same thing as dividing by k while k divides.
+      for (;;) {
+        const Nat g = gcdEuclid(rem, k);
+        if (g.isOne()) { break; }
+        Nat q, r;
+        divrem(rem, g, q, r);
+        rem = std::move(q);
+        changed = true;
+        if (divided && std::find(divided->begin(), divided->end(), text) == divided->end()) {
+          divided->push_back(text);
+        }
+      }
+    }
+    if (!changed) { out.push_back(ff); continue; }
+    if (!rem.isOne()) { out.push_back(describe(rem, exponent)); }
+  }
   return out;
 }
 

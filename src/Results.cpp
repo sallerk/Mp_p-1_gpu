@@ -19,9 +19,6 @@
 #include <algorithm>
 #include <string>
 
-// One line per PRIME. A gcd routinely carries several factors multiplied
-// together -- every one whose k was smooth comes out of the same gcd -- so
-// reporting it raw would be a composite masquerading as a factor.
 // One JSON object per line, the shape PrimeNet accepts and the same convention
 // Prime95 uses for its own results.txt -- so the file can be uploaded to
 // mersenne.org's "Manual Results" page as-is.
@@ -35,14 +32,28 @@
 // are -- present only when the assignment carried them, so AutoPrimeNet's own
 // upload step can match this line back to the assignment it came from.
 //
-// Only factors that are PRIME and verified to divide M_p are reported as
-// factors: a gcd routinely carries several multiplied together, and submitting
-// that product would be a composite masquerading as a factor. Anything that
-// could not be split is written with status "C" and is not a submittable
-// result -- it is recorded so the run is not silently lost.
+// Status is "F" or "NF", the only two a factoring result has. "factors" lists
+// every divisor of M_p the gcd yielded, in the order found: the primes
+// splitFactors split off, and whole whatever it could not split. A composite
+// in "factors" is what mersenne.org expects -- it splits composites itself.
+// Known factors are already gone (main.cpp's dropKnownFactors). Until 1.9.12
+// an unsplit divisor got a line of its own with status "C", which mersenne.org
+// refused (GitHub issue #1).
 bool writeResultJson(const Config& cfg, const char* worktype, u64 b1, u64 b2,
                      const std::vector<FoundFactor>& factors, const Pp1Start* start,
                      u32 stage2D) {
+  // A value that fails 2^p == 1 (mod value) is no factor of M_p. The caller
+  // refuses it first (main.cpp's requireDivisors); this keeps it out of
+  // results.txt whoever calls, before the lock is waited for or the file is
+  // created.
+  for (const FoundFactor& ff : factors) {
+    if (!ff.dividesMp) {
+      printf("  ERROR: %s does not divide M%u -- not written to %s\n",
+             ff.value.dec().c_str(), cfg.exponent, cfg.resultsFile.c_str());
+      return false;
+    }
+  }
+
   // AutoPrimeNet reads results.txt under this lock. A finished result is
   // never dropped for want of it: Ctrl-C while waiting writes it anyway
   // (AutoPrimeNet never writes this file, and retries a line it could not
@@ -56,8 +67,8 @@ bool writeResultJson(const Config& cfg, const char* worktype, u64 b1, u64 b2,
     printf("  WARNING: could not append to %s\n", cfg.resultsFile.c_str());
     return false;
   }
-  // One write at fclose for all of this call's lines, so no reader --
-  // locked or not -- ever sees half of one.
+  // One write at fclose for the whole line, so no reader -- locked or not --
+  // ever sees half of it.
   setvbuf(f, nullptr, _IOFBF, 1 << 16);
 
   char stamp[32] = "";
@@ -152,32 +163,17 @@ bool writeResultJson(const Config& cfg, const char* worktype, u64 b1, u64 b2,
     if (!cfg.aid.empty()) { fprintf(f, ", \"aid\":\"%s\"", cfg.aid.c_str()); }
   };
 
-  std::vector<const FoundFactor*> good, bad;
-  for (const FoundFactor& ff : factors) {
-    ((ff.prime && ff.dividesMp) ? good : bad).push_back(&ff);
-  }
-
-  if (!good.empty()) {
+  if (!factors.empty()) {
     fprintf(f, "{\"status\":\"F\"");
     head();
     fprintf(f, ", \"factors\":[");
-    for (size_t i = 0; i < good.size(); ++i) {
-      fprintf(f, "%s\"%s\"", i ? ", " : "", good[i]->value.dec().c_str());
+    for (size_t i = 0; i < factors.size(); ++i) {
+      fprintf(f, "%s\"%s\"", i ? ", " : "", factors[i].value.dec().c_str());
     }
     fprintf(f, "]");
     tail();
     fprintf(f, "}\n");
-  }
-  for (const FoundFactor* ff : bad) {
-    fprintf(f, "{\"status\":\"C\"");
-    head();
-    fprintf(f, ", \"composite\":\"%s\", \"note\":\"%s\"", ff->value.dec().c_str(),
-            ff->dividesMp ? "could not be split into primes"
-                          : "DOES NOT DIVIDE M_p -- please report");
-    tail();
-    fprintf(f, "}\n");
-  }
-  if (good.empty() && bad.empty()) {
+  } else {
     fprintf(f, "{\"status\":\"NF\"");
     head();
     tail();
@@ -262,12 +258,17 @@ int runResultsTests() {
     return ff;
   };
   const std::vector<FoundFactor> found{factor("636358278473", true, true)};
-  const std::vector<FoundFactor> composite{factor("55277543419074012358186647", false, true)};
+  // 8888183 * 319974553: a real divisor of M4444091 left whole, as a gcd's
+  // unsplit composite is.
+  const std::vector<FoundFactor> composite{factor("2843992382407199", false, true)};
+  // Does not divide M4444091 -- what only a broken gcd could hand the writer.
+  const std::vector<FoundFactor> notDivisor{factor("55277543419074012358186647", false, false)};
 
+  bool lastWrote = false;                      // what the last emit's writer returned
   auto emit = [&](const Config& cfg, const char* wt, u64 b1, u64 b2,
                   const std::vector<FoundFactor>& fs, const Pp1Start* st, u32 d) {
     remove(PATH);
-    writeResultJson(cfg, wt, b1, b2, fs, st, d);
+    lastWrote = writeResultJson(cfg, wt, b1, b2, fs, st, d);
     std::string out;
     if (FILE* f = fopen(PATH, "rb")) {
       char buf[8192];
@@ -322,11 +323,43 @@ int runResultsTests() {
         emit(base, "P+1", 1000, 1000, found, &start27, 0),
         {"status", "exponent", "worktype", "factors", "b1", "start", "fft-length", "program", "timestamp"});
 
-  printf("\n  C. a divisor that could not be split is status C, not F\n");
-  shape("C, composite divisor",
+  printf("\n  C. a divisor that could not be split goes into factors, status F\n");
+  shape("F, composite divisor      -- in factors, whole",
         emit(base, "P-1", 1000, 50000, composite, nullptr, 630),
-        {"status", "exponent", "worktype", "composite", "note", "b1", "b2", "d",
-         "stage2-fft-length", "fft-length", "program", "timestamp"});
+        {"status", "exponent", "worktype", "factors", "b1", "b2", "d", "stage2-fft-length",
+         "fft-length", "program", "timestamp"});
+  auto fileExists = [](const char* p) {
+    FILE* f = fopen(p, "rb");
+    if (f) { fclose(f); }
+    return f != nullptr;
+  };
+  {
+    std::vector<FoundFactor> both = found;
+    both.push_back(composite[0]);
+    const std::string line = emit(base, "P-1", 1000, 50000, both, nullptr, 630);
+    ++checks;
+    const bool ok = lastWrote && line.rfind("{\"status\":\"F\"", 0) == 0
+                 && line.find("\"factors\":[\"636358278473\", \"2843992382407199\"]")
+                        != std::string::npos
+                 && line.find('\n') == std::string::npos;
+    if (!ok) { ++failures; }
+    printf("     %s  a prime and a composite from one gcd: one F line, both in factors\n",
+           ok ? "PASS" : "FAIL");
+  }
+  {
+    std::vector<FoundFactor> mixed = found;
+    mixed.push_back(notDivisor[0]);
+    printf("     the two ERROR lines below are expected: the writer refusing them\n");
+    const std::string alone = emit(base, "P-1", 1000, 50000, notDivisor, nullptr, 630);
+    const bool okAlone = !lastWrote && alone.empty() && !fileExists(PATH);
+    const std::string withPrime = emit(base, "P-1", 1000, 50000, mixed, nullptr, 630);
+    const bool okMixed = !lastWrote && withPrime.empty() && !fileExists(PATH);
+    ++checks;
+    const bool ok = okAlone && okMixed;
+    if (!ok) { ++failures; }
+    printf("     %s  a value that does not divide M_p, alone or beside a factor: nothing\n"
+           "           written, no file created, false returned\n", ok ? "PASS" : "FAIL");
+  }
 
   printf("\n  D. the metadata tail, in Prime95's order\n");
   {
@@ -355,9 +388,11 @@ int runResultsTests() {
     // would be invented -- unlike stage2-fft-length, which names a length
     // stage 2 genuinely runs at, and which is emitted above. build and port
     // describe a Prime95 install. "seed" was this program's own old spelling
-    // of "start". None of them may appear again.
+    // of "start", and "composite" and "note" came from its old status "C"
+    // line, which mersenne.org refused. None of them may appear again, and no
+    // status but F and NF.
     static const char* FORBIDDEN[] = {"security-code", "poly1-size", "poly2-size",
-                                      "build", "port", "seed"};
+                                      "build", "port", "seed", "composite", "note"};
     Config cfg = base;
     cfg.username = "u";
     cfg.computerName = "c";
@@ -378,11 +413,15 @@ int runResultsTests() {
           if (k == bad) { clean = false; printf("  FAIL emitted %s\n", bad); }
         }
       }
+      if (line.rfind("{\"status\":\"F\",", 0) != 0 && line.rfind("{\"status\":\"NF\",", 0) != 0) {
+        clean = false;
+        printf("  FAIL status is neither F nor NF: %.40s\n", line.c_str());
+      }
     }
     ++checks;
     if (!clean) { ++failures; }
-    printf("     %s  none of security-code, poly1-size, poly2-size, build,\n"
-           "           port, seed appears on any line\n",
+    printf("     %s  none of security-code, poly1-size, poly2-size, build, port,\n"
+           "           seed, composite, note appears on any line; status is F or NF\n",
            clean ? "PASS" : "FAIL");
   }
 
@@ -490,6 +529,106 @@ int runResultsTests() {
     printf("     %s  Ctrl-C while it is held: the line is written anyway, their lock left alone\n",
            ok2 ? "PASS" : "FAIL");
     remove(LCK.c_str());
+  }
+
+  printf("\n  H. known factors divided out of what a gcd found (M113's real factors)\n");
+  {
+    // 2^113-1 = 3391 * 23279 * 65993 * 1868569 * 1066818132868207, with k =
+    // 15, 103, 292, 8268 and about 4.7e12. A trial-division limit of 10 keeps
+    // splitFactors from splitting the middle three: it stands in for a
+    // wavefront gcd whose factors all have k above the real limit of 2e7,
+    // which is how two known factors and a new one once came out of one gcd
+    // as a single composite (GitHub issue #1). Proper divisors of M113 only:
+    // a gcd equal to M_p is never split or reported.
+    const u32 P = 113;
+    auto nat = [](const char* d) { Nat n; fromDecimal(d, n); return n; };
+    const Nat a = nat("23279"), b = nat("65993"), c = nat("1868569");
+    const Nat abc = mul(mul(a, b), c), bc = mul(b, c);
+    Config cfg = base;
+    cfg.exponent = P;
+    auto expect = [&](const char* what, bool ok) {
+      ++checks;
+      if (!ok) { ++failures; }
+      printf("     %s  %s\n", ok ? "PASS" : "FAIL", what);
+    };
+    auto hasFactors = [](const std::string& line, const std::string& list) {
+      return line.rfind("{\"status\":\"F\"", 0) == 0
+          && line.find("\"factors\":[" + list + "]") != std::string::npos;
+    };
+    using Names = std::vector<std::string>;
+
+    const std::vector<FoundFactor> gcdOut = splitFactors(abc, P, 10);
+    expect("with k <= 10 tried, 23279*65993*1868569 stays whole: one composite",
+           gcdOut.size() == 1 && gcdOut[0].value == abc && !gcdOut[0].prime
+           && gcdOut[0].dividesMp);
+
+    {
+      Names divided;
+      const std::vector<FoundFactor> left =
+          withoutKnownFactors(gcdOut, {"23279", "65993"}, P, &divided);
+      Config known = cfg;
+      known.knownFactors = {"23279", "65993"};
+      const std::string line = emit(known, "P-1", 1000, 50000, left, nullptr, 630);
+      expect("two known factors inside it: only the new 1868569 (k = 8268) is reported",
+             left.size() == 1 && left[0].value == c && left[0].prime && left[0].dividesMp
+             && left[0].k == 8268 && divided == Names{"23279", "65993"}
+             && lastWrote && hasFactors(line, "\"1868569\""));
+    }
+    {
+      const std::vector<FoundFactor> left = withoutKnownFactors(gcdOut, {"23279"}, P);
+      const std::string line = emit(cfg, "P-1", 1000, 50000, left, nullptr, 630);
+      expect("one known factor inside it: the rest is still composite, reported whole",
+             left.size() == 1 && left[0].value == bc && !left[0].prime && left[0].dividesMp
+             && lastWrote && hasFactors(line, "\"" + bc.dec() + "\""));
+    }
+    {
+      const std::vector<FoundFactor> left =
+          withoutKnownFactors(gcdOut, {"1868569", "23279", "65993"}, P);
+      const std::string line = emit(cfg, "P-1", 1000, 50000, left, nullptr, 630);
+      expect("known factors are all it holds: nothing is left, and the line is NF",
+             left.empty() && lastWrote && line.rfind("{\"status\":\"NF\",", 0) == 0);
+    }
+    {
+      const Nat big = nat("1066818132868207");
+      const std::vector<FoundFactor> split = splitFactors(mul(nat("3391"), big), P);
+      const std::vector<FoundFactor> left = withoutKnownFactors(split, {"3391"}, P);
+      expect("a known factor split off on its own goes; the other stays as it was",
+             split.size() == 2 && left.size() == 1 && left[0].value == big && left[0].prime
+             && left[0].k == split[1].k);
+    }
+    {
+      const std::vector<FoundFactor> left = withoutKnownFactors(gcdOut, {"0023279", "065993"}, P);
+      expect("known factors written with leading zeros divide out all the same",
+             left.size() == 1 && left[0].value == c);
+    }
+    {
+      const std::vector<FoundFactor> left =
+          withoutKnownFactors(gcdOut, {mul(a, nat("3391")).dec()}, P);
+      expect("a known entry that is itself composite divides out the part it shares",
+             left.size() == 1 && left[0].value == bc);
+    }
+    {
+      Names divided;
+      const std::vector<FoundFactor> left =
+          withoutKnownFactors(gcdOut, {"23279", "23279", "65993"}, P, &divided);
+      expect("the same known factor twice: divided out once, named once",
+             left.size() == 1 && left[0].value == c && divided == Names{"23279", "65993"});
+    }
+    {
+      Names divided;
+      const std::vector<FoundFactor> left = withoutKnownFactors(gcdOut, {"3391"}, P, &divided);
+      expect("a known factor that is not in the gcd changes nothing",
+             left.size() == 1 && left[0].value == abc && !left[0].prime && divided.empty());
+    }
+    {
+      // Not a divisor of M113. Left for the caller to refuse (requireDivisors),
+      // never quietly dropped: the gcd thread and the reporting path must see
+      // the same list.
+      FoundFactor odd = factor("1000003", true, false);
+      const std::vector<FoundFactor> left = withoutKnownFactors({odd}, {"23279"}, P);
+      expect("a value that does not divide M_p is passed through untouched",
+             left.size() == 1 && left[0].value == odd.value && !left[0].dividesMp);
+    }
   }
 
   remove(PATH);

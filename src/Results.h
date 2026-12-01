@@ -27,9 +27,10 @@ struct Pp1Start;
 //   worktype  "P-1" or "P+1", verbatim into the line
 //   b1, b2    b2 is omitted when it does not exceed b1, which is how a
 //             stage-1-only result is spelled
-//   factors   what the gcd yielded. Primes that divide M_p are reported as
-//             status "F"; anything else is status "C" and is not submittable,
-//             recorded so the run is not silently lost. Empty means "NF".
+//   factors   what the gcd yielded, known factors already divided out: every
+//             one goes into "factors" of one status "F" line, primes and
+//             unsplit composites alike (mersenne.org splits composites).
+//             Empty means "NF". No other status is ever written.
 //   start     P+1's rational starting point, null for P-1
 //   stage2D   the stage-2 pairing modulus, 0 when stage 2 did not produce
 //             this result (which is how Prime95 decides to omit "d" too).
@@ -38,7 +39,10 @@ struct Pp1Start;
 //
 // Returns false, after a WARNING, when the file could not be opened, written
 // or closed. The job's worktodo entry must then stay queued: consuming it
-// would lose the result.
+// would lose the result. Also returns false, after an ERROR and before taking
+// the lock or creating the file, when a factor does not divide M_p -- only
+// broken gcd code could produce one, and the caller (main.cpp's
+// requireDivisors) refuses it first.
 bool writeResultJson(const Config& cfg, const char* worktype, u64 b1, u64 b2,
                      const std::vector<FoundFactor>& factors, const Pp1Start* start,
                      u32 stage2D);

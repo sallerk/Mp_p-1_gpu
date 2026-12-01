@@ -1,5 +1,90 @@
 # Changelog
 
+## 1.9.12
+
+**A divisor of M_p that this program cannot split into primes is now reported
+in `factors`, with status `F`, after the line's known factors are divided out
+of it. It used to go out on a line of its own with status `C`, which
+mersenne.org refuses.** No arithmetic changed: residues are identical to
+1.9.11's. A run's `results.txt` line changes only where 1.9.11 reported a
+composite, or a known factor it did not recognise; see below.
+
+### a factor that could not be split went out on a line mersenne.org refuses
+
+Reported on GitHub: a 1.9.10 P-1 result written as `{"status":"C", ...,
+"composite":"<65 digits>", "note":"could not be split into primes", ...}`,
+which mersenne.org does not accept. 1.9.11 wrote the same. mersenne.org takes
+only `F` and `NF`, and splits a composite factor itself, so a divisor that
+cannot be split belongs in `factors` like any other.
+
+That composite was two of the line's own `known-factors` times one new prime
+factor. What the gcd finds is split by trial division by `2kp+1` up to `k` =
+2*10^7, which splits off only factors below about 52 bits at the current
+wavefront. A larger known factor stayed inside what was left, multiplied
+with whatever else the gcd found. Known factors were dropped only when they
+came out on their own, spelled exactly as on the line, so this composite went
+out whole, as a new find. Now:
+
+- Every line has status `F` or `NF`. All the divisors a run found go into one
+  `F` line's `factors`, primes and composites alike, in the order found;
+  `composite` and `note` are gone. A run that found a prime and a composite
+  wrote two lines; it now writes one.
+- Each known factor of the line is divided out of every divisor, by value,
+  before anything is reported, and the log names each one divided out. What
+  is left is reported, prime or composite -- in the case above, the new prime
+  alone -- and a divisor that comes down to 1 is not reported at all.
+- So a gcd that finds only known factors, multiplied together or inside a
+  larger divisor, no longer ends the job, stops stage 2 or ends the remaining
+  P+1 runs: it is not a find, and the run carries on as it does when a known
+  factor comes out on its own. A known factor written with leading zeros, or
+  a known-factor entry that is itself a product of factors, now counts too.
+- A value out of the gcd that does not divide M_p could only come from broken
+  code. It was written on a `C` line saying so; now the job ends with
+  `FAILED:` and exit code 2, nothing is written to `results.txt`, and the line
+  stays in `worktodo.txt`.
+
+A `C` line that an earlier version already wrote stays in `results.txt` as it
+is. mersenne.org refuses it, and AutoPrimeNet 2.0.2 does not send it: it
+logs `Unsupported status 'C'` and leaves the line unsent. To submit it, edit
+it by hand: `"status":"F"`, the number moved into `"factors":["..."]`, and
+`note` deleted. mersenne.org splits the number itself; dividing the
+`known-factors` out of it first is optional.
+
+### verified
+
+The full `--selftest` passes on the final binary, with new checks of the
+line written for a divisor that could not be split and for a value that does
+not divide M_p, and of known factors divided out of real divisors of M113,
+each case down to the line written. Compiler warnings are unchanged from
+1.9.11's. With the binary itself, against the released 1.9.11:
+
+- **The reported case, reproduced:** the same exponent and known factors, at
+  B1 = 5400000, smaller than the report's but still reaching all three
+  factors of its composite. 1.9.11 wrote the reported line, with the same
+  65-digit composite; 1.9.12 wrote `F` with the new factor alone. With only
+  one of the two known factors on the line, 1.9.12 reported the other one
+  times the new one, whole, as a composite in `factors`. At B1 = 1100000,
+  B2 = 5400000, stage 1's gcd holds the two known factors alone: 1.9.11
+  wrote them on a `C` line and abandoned stage 2; 1.9.12 divided them out,
+  ran stage 2, and reported the new factor, which only stage 2 reaches.
+- **AutoPrimeNet 2.0.2 against a stand-in for PrimeNet,** on the reported
+  exponent at B1 = 1100000, B2 = 5400000. With no known factors on the line,
+  stage 1's gcd held the two known ones, and 1.9.12 reported them whole, as
+  one composite in `factors`; AutoPrimeNet logged it as a composite factor
+  and sent it to PrimeNet as a P-1 factor. With both declared known, the new
+  factor went out alone, with the stage-2 bounds. For the first line 1.9.11
+  wrote a `C` line, which AutoPrimeNet did not send: it logged `Unsupported
+  status 'C' for worktype 'P-1'` and left the line unsent. 1.9.11's 27 cases
+  and 5 cross-checks pass again.
+- **Results unchanged:** for P+1, P-1 and `method = both`, with and without an
+  assignment ID, 1.9.11 and 1.9.12 wrote identical `results.txt` lines apart
+  from version and timestamp, with the same stage-2 accumulators.
+- **The acceptance matrix:** `accept` passes, all 70 lines and 63 refusals,
+  and so does `override`. Its line whose known factor is written with leading
+  zeros now expects that factor to be divided out; 1.9.11 fails that line
+  alone, reporting the known factor as a find.
+- The restart and save-file tests of 1.9.11 pass again.
+
 ## 1.9.11
 
 **A GPU kernel that fails to compile now ends the job with a `FAILED:` line

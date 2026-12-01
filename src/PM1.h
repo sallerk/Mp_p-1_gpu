@@ -22,9 +22,10 @@
 
 class Gpu;
 
-// One prime factor of M_p, as reported. `prime` and `dividesMp` are verified
-// rather than assumed: a gcd can return several factors multiplied together,
-// and reporting that product as "a factor" would be true but useless.
+// One divisor of M_p that a gcd found, as reported. `prime` and `dividesMp` are
+// verified rather than assumed. Usually a prime, since splitFactors splits what
+// the gcd returned; a divisor it cannot split is reported whole, as a composite
+// in "factors", and mersenne.org splits it.
 struct FoundFactor {
   Nat value;
   u64 k = 0;              // (value-1)/(2p), 0 if it does not fit in u64
@@ -101,6 +102,22 @@ extern u32 gPhaseTotal;
 // division over all integers. Anything that cannot be split within maxK is
 // returned whole, flagged with prime=false.
 std::vector<FoundFactor> splitFactors(const Nat& g, u32 exponent, u64 maxK = 20000000);
+
+// What a gcd found, less the factors the assignment already declared (the
+// worktodo line's known_factors, decimal strings as written there). Each known
+// factor is divided out of every divisor by value, as often as it divides --
+// whether splitFactors split it off on its own or left it inside a divisor it
+// could not split, which is where a trial-factoring-sized known factor ends
+// up. A divisor that comes down to 1 is dropped, one that lost a part is
+// described again, and the rest are returned as they were, divisors that fail
+// the 2^p == 1 check included: the caller deals with those. `divided`, if
+// given, gets each known factor that was divided out of something, for the
+// log. Nothing is logged here, because the overlapped stage-1 gcd calls this
+// from its own thread.
+std::vector<FoundFactor> withoutKnownFactors(const std::vector<FoundFactor>& found,
+                                             const std::vector<std::string>& known,
+                                             u32 exponent,
+                                             std::vector<std::string>* divided = nullptr);
 
 // P+1 stage 1.
 //

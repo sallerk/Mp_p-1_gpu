@@ -59,8 +59,8 @@ Two rules that are easy to get wrong, both measured rather than assumed:
     does find F3 (missing prime 859); B2=525 reaches 735 and does not.
 
 Declaring the easy factors as known_factors is what lets a line reach stage 2:
-they still fall out of the stage-1 gcd, but are dropped from the report, so the
-job does not end there.
+they still fall out of the stage-1 gcd, but are divided out of what it found,
+so the job does not end there. By value, so "0016004369" is F1.
 """
 import json
 import sys
@@ -80,9 +80,10 @@ def grid_reach(b2, d=210, jmax=105):
     return (b2 + jmax) // d * d + jmax
 
 def pm1_expect(b1, b2, known):
+    known = {int(k) for k in known}         # by value, as the program compares
     stage1 = [f for f, powers in KPOWERS.items() if all(q <= b1 for q in powers)]
     stage2 = []
-    ran2 = b2 > b1 and not [f for f in stage1 if f not in known]
+    ran2 = b2 > b1 and not [f for f in stage1 if int(f) not in known]
     if ran2:
         for f, powers in KPOWERS.items():
             if f in stage1:
@@ -90,7 +91,7 @@ def pm1_expect(b1, b2, known):
             missing = [q for q in powers if q > b1]
             if len(missing) == 1 and missing[0] <= grid_reach(b2):
                 stage2.append(f)
-    return [f for f in (stage1 + stage2) if f not in known], ran2
+    return [f for f in (stage1 + stage2) if int(f) not in known], ran2
 
 def split_fields(line):
     """The line's fields after the keyword and any AID, split at top level so a
@@ -253,7 +254,7 @@ def build_accept():
     case(f"Pminus1=1,2,{E},-1,1000,1001",  "B2 exactly one above B1", b1=1000, b2=1001)
     case(f"Pminus1=1,2,{E},-1,105,106",    "floor B1 with the narrowest possible stage 2", b1=105, b2=106)
     case(f'Pminus1=1,2,{E},-1,200,2000,70,0,"{F1},{F1}"', "the same known factor twice", b1=200, b2=2000, known=[F1, F1])
-    case(f'Pminus1=1,2,{E},-1,200,2000,70,0,"00{F1}"', "known factor with leading zeros", b1=200, b2=2000, known=["00" + F1])
+    case(f'Pminus1=1,2,{E},-1,200,2000,70,0,"00{F1}"', "known factor with leading zeros is still F1 -> F2 alone", b1=200, b2=2000, known=["00" + F1])
     case(f"PMINUS1=1,2,{E},-1,200,0",      "keyword in upper case", b1=200, b2=0)
     case(f"pminus1=1,2,{E},-1,200,0",      "keyword in lower case", b1=200, b2=0)
 

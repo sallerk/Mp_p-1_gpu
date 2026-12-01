@@ -377,11 +377,16 @@ end up in `results.txt` as claims about M_p:
   shape aside for that entry, which uses the automatic shape and says so. Until
   1.9.11 such a line ran stage 1 and then failed in stage 2, on every restart.
 
-A known factor that the run rediscovers — and it will rediscover it every
-time, since a listed factor's `k` is B1-smooth by construction — is reported
-as exactly that. It does not end the job, it does not appear in `factors`,
-and it does not stop stage 2 from looking for something new: the run carries
-on, and reports `NF` if nothing else turns up.
+A known factor that the run finds again is divided out of what the gcd found,
+and the log says so. It does not end the job, it does not appear in
+`factors`, and it does not stop stage 2 from looking for something new: the
+run carries on, and reports `NF` if nothing else turns up. The division is by
+value, so it works however the gcd hands the factor back — on its own, inside
+a larger divisor this program could not split, or multiplied with other known
+factors — and however the line spells it, leading zeros included. Until
+1.9.12 a known factor was dropped only when it came out on its own, spelled
+exactly as on the line; anywhere else it counted as a new find, ended the
+job, and went out in a `C` line that mersenne.org refuses.
 
 One thing an assignment can carry that this program cannot use yet:
 `Pminus1=`'s optional `B2_start`, meaning stage 2 was already partly walked
@@ -592,7 +597,7 @@ The gcd phases show no percentage. Since 1.8 each is a single call to GMP's
 ```json
 {"status":"F", "exponent":81679223, "worktype":"P-1", "factors":["..."],
  "b1":2000000, "b2":60000000, "d":2310, "stage2-fft-length":5242880,
- "fft-length":5242880, "program":{"name":"Mp_p-1_gpu", "version":"1.9.11"},
+ "fft-length":5242880, "program":{"name":"Mp_p-1_gpu", "version":"1.9.12"},
  "timestamp":"2026-11-28 17:29:54", "known-factors":["..."],
  "user":"...", "computer":"...", "aid":"..."}
 ```
@@ -602,7 +607,7 @@ and a P+1 line, which carries `start` as well:
 ```json
 {"status":"NF", "exponent":185640139, "worktype":"P+1", "b1":2400000,
  "b2":450000000, "start":"2/7", "fft-length":10485760,
- "program":{"name":"Mp_p-1_gpu", "version":"1.9.11"},
+ "program":{"name":"Mp_p-1_gpu", "version":"1.9.12"},
  "timestamp":"2026-11-28 18:28:29", "user":"...", "computer":"..."}
 ```
 
@@ -613,7 +618,7 @@ walked, and `stage2-fft-length` (below). This one is from a test run with no
 ```json
 {"status":"NF", "exponent":1000003, "worktype":"P-1", "b1":20000,
  "b2":400000, "d":2310, "stage2-fft-length":262144, "fft-length":262144,
- "program":{"name":"Mp_p-1_gpu", "version":"1.9.11"},
+ "program":{"name":"Mp_p-1_gpu", "version":"1.9.12"},
  "timestamp":"2026-11-28 20:42:32", "aid":"..."}
 ```
 
@@ -633,10 +638,10 @@ past the entire stage-2 body, and running stage 2 anyway is an opt-in
 the factor 13504596665207 landing in stage 1: **2m59s before, 3.7s after**, the
 walk abandoned at 0.5%.
 
-The abort is gated on the *known-factor* filter, not on the raw gcd. A
-rediscovered known factor is dropped and the job carries on into stage 2 — that
-is how a line reaches stage 2 at all — so aborting on the raw result would turn
-those runs into no-factor results.
+The abort is gated on what is left once the known factors are divided out, not
+on the raw gcd. A rediscovered known factor leaves nothing, and the job
+carries on into stage 2 — that is how a line reaches stage 2 at all — so
+aborting on the raw result would turn those runs into no-factor results.
 
 Such a line also carries **`stage2-fft-length`**, in Prime95's position for it:
 after `d`, immediately before `fft-length`. Here the two are **always equal**,
@@ -659,10 +664,15 @@ never builds, so any value would be invented; `stage2-fft-length`, by
 contrast, is a length stage 2 genuinely runs at. Prime95 writes none of the
 three for P+1, and neither does this.
 
-`status` is `F` (factor), `NF` (no factor), or `C` (a divisor that could not be
-split into primes — recorded for you, not submittable). One line per P-1 job
-and per P+1 run, with both bounds when stage 2 ran. `known-factors` sits
-between `timestamp` and `user`, and `aid` last of all, following Prime95. Both
+`status` is `F` (factor) or `NF` (no factor); mersenne.org accepts nothing
+else. What the run found goes into `factors` once the known factors are
+divided out, and a divisor this program cannot split into primes goes in as it
+is: mersenne.org splits it. Before 1.9.12 such a divisor got a line of its own
+with status `C`, which mersenne.org refuses; one already in `results.txt` must
+be fixed by hand before it is submitted (see the 1.9.12 entry in
+CHANGELOG.md). One line per P-1 job and per P+1 run, with both bounds when
+stage 2 ran. `known-factors` sits between `timestamp` and `user`, and `aid`
+last of all, following Prime95. Both
 appear only when the job came from a `Pfactor=`, `Pminus1=` or `Pplus1=`
 worktodo entry that carried them (see **worktodo.txt**, above) — present or
 absent the same way `user`/`computer`
@@ -966,10 +976,14 @@ one that never stopped.
 
 `--selftest=results` is worth singling out. It checks the exact field set and
 field **order** of every line `results.txt` can hold, against Prime95's, and
-asserts that `security-code`, `poly1-size`, `poly2-size`, `build`, `port` and
-`seed` never appear. That list is not hypothetical — the output once wrote
-`seed` where Prime95 writes `start`, caught by reading Prime95's source rather
-than by running anything, which is why the check exists.
+asserts that `status` is `F` or `NF` and that `security-code`, `poly1-size`,
+`poly2-size`, `build`, `port`, `seed`, `composite` and `note` never appear.
+That list is not hypothetical — the output once wrote `seed` where Prime95
+writes `start`, caught by reading Prime95's source rather than by running
+anything, which is why the check exists; and until 1.9.12 a divisor it could
+not split went out as a `C` line with `composite` and `note`, which
+mersenne.org refuses. The known-factor cases divide real divisors of M113 and
+are checked down to the line written.
 
 It also checks agreement *between* fields, not just their presence:
 `stage2-fft-length` must equal `fft-length`, and must be absent from

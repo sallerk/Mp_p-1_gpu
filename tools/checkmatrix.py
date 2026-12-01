@@ -48,7 +48,14 @@ def top_keys(raw):
 # that carry "d". poly1-size and poly2-size stay forbidden -- they size
 # polynomials this program never builds, so any value would be invented.
 FORBIDDEN = ("security-code", "poly1-size", "poly2-size",
-             "build", "port", "seed")
+             "build", "port", "seed", "composite", "note")
+
+def bad_shape(g):
+    """What no line may carry in any scenario: a status other than F or NF --
+    mersenne.org refuses it; a factor it cannot split goes into "factors" --
+    or a forbidden key."""
+    prob = [] if g["status"] in ("F", "NF") else [f'status {g["status"]} is neither F nor NF']
+    return prob + [f"emitted {bad}" for bad in FORBIDDEN if bad in g]
 
 def job_resolutions(log):
     """What each job actually resolved factored_to and bias to, in order.
@@ -102,9 +109,7 @@ def check_results(cases, log):
         if has_b2 and e["predict"] and g["b2"] != e["b2"]:
             prob.append(f'b2 {g["b2"]} != {e["b2"]}')
 
-        for bad in FORBIDDEN:
-            if bad in g:
-                prob.append(f"emitted {bad}")
+        prob += bad_shape(g)
         if "fft-length" not in g:
             prob.append("no fft-length")
 
@@ -171,6 +176,7 @@ def check_override(cases):
                 prob.append(f"factors {have_f} != {want_f}")
             if g["status"] != ("F" if want_f else "NF"):
                 prob.append(f'status {g["status"]}')
+        prob += bad_shape(g)
         print(f'{i:>3}  {g["worktype"]:4} {g["status"]:3} b1={g["b1"]:<4} '
               f'b2={str(g.get("b2", "-")):<5} {c["note"][:52]}')
         if prob:
