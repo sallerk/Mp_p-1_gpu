@@ -5,12 +5,13 @@
 **A GPU kernel that fails to compile now ends the job with a `FAILED:` line
 instead of aborting the program, a resumed job no longer reports its finished
 runs again, a finished job's save files are deleted, a lock file this program
-lets go of is gone at once even while another program has it open, and an
-assignment line now always wins over `config.txt`.** No arithmetic changed:
+lets go of is gone at once even while another program has it open, an
+assignment line now always wins over `config.txt`, and a result carries the
+assignment ID its line was given while the job ran.** No arithmetic changed:
 residues are identical to 1.9.10's, and so is the `results.txt` line of every
-run both versions make, apart from the version and timestamp. What changed is
-which runs some entries get, and what `--bounds` shows; see "an assignment
-line now always wins over config.txt" below.
+run both versions make, apart from the version, the timestamp and such an ID.
+What changed is which runs some entries get, and what `--bounds` shows; see
+"an assignment line now always wins over config.txt" below.
 
 ### a kernel that failed to compile aborted the program
 
@@ -158,6 +159,25 @@ against a conflicting `config.txt` value. The pinned shape, and `--bounds`,
 turned up when each claim made for the rule was tested on its own (see
 "verified").
 
+### an assignment ID given while the job ran was not reported
+
+AutoPrimeNet registers a `Pfactor=` or `Pminus1=` line that has no assignment
+ID with PrimeNet and writes the ID it got into the line. When that happened
+while the line's job was already running -- a line written into
+`worktodo.txt` by hand, say, with AutoPrimeNet started after this program --
+the result still went without an ID: it took the one the line had when the
+job started. The line itself was removed as it should be, but AutoPrimeNet
+reported the result with no ID, not with the one PrimeNet had just given
+that line. Found by a test, not seen in a real run.
+
+Each result is now written under `worktodo.txt.lck`, with the ID its line has
+at that moment, and the log says when the line was given one. The lock is let
+go when the next run starts computing; after a job's last result it is kept
+until the line is removed, as it already was for a P-1 no-factor result. So
+P+1 results and a P-1 factor now also wait for that lock, and a P-1 factor's
+result and the removal of its line are one step to AutoPrimeNet, like a
+no-factor result's. A factor is still announced at once, before the wait.
+
 ### documentation corrected
 
 Every text file was proofread against the code. The corrections that change
@@ -189,9 +209,10 @@ what a reader would do:
 
 The full `--selftest` passes on the final binary, with new checks of the
 reported-runs record, of which save files a finished job deletes, of a lock
-let go while another program has it open, and of which of line and
-`config.txt` wins for each setting. Compiler warnings are unchanged from
-1.9.10's. With the binary itself, against the released 1.9.10:
+let go while another program has it open, of which of line and `config.txt`
+wins for each setting, and of an entry's line read again for an ID it was
+given. Compiler warnings are unchanged from 1.9.10's. With the binary itself,
+against the released 1.9.10:
 
 - **Kernels that do not compile** (a tune-config option the driver rejects):
   1.9.10 logged the compile error and then aborted with `0xC0000409`, both
@@ -265,25 +286,39 @@ let go while another program has it open, and of which of line and
   AutoPrimeNet's format, with and without known factors; factors found in
   stage 1, in stage 2 and by P+1; P+1 runs 1-3 under `method = pm1`; an ID
   that is real, `N/A`, `0` or missing, and a missing one that AutoPrimeNet
-  registered before the run; a stop in stage 2 and a restart; AutoPrimeNet's
-  loop mode beside a run with `wait_for_work`; and 47 report passes back to
-  back during four jobs. With a conflicting `config.txt`, the 1.9.11 build
-  from before the change reported work the line did not ask for, or less:
-  under `method = both` a `Pfactor=` line sent three P+1 reports under its
-  ID before the P-1 one, under `method = pp1` only P+1 reports; under
-  `stages = 1` or `stage2 = no` a `Pminus1=` line was reported with B2 = B1;
-  with `stage2_d = 630` a `Pminus1=` line with B1 = 200 failed and sent
-  nothing. The final build reported exactly the line's job each time. The
-  lock tests of 1.9.10 and of this release passed again on it, and
-  `--bounds` for a production-shaped `Pfactor=` line near the current
-  wavefront chose the same bounds and stage-2 shape on both builds.
+  registered before the run or while it ran (see the next bullet); a stop in
+  stage 2 and a restart; AutoPrimeNet's loop mode beside a run with
+  `wait_for_work`; and 47 report passes back to back during four jobs. With a
+  conflicting `config.txt`, the 1.9.11 build from before the change reported
+  work the line did not ask for, or less: under `method = both` a `Pfactor=`
+  line sent three P+1 reports under its ID before the P-1 one, under
+  `method = pp1` only P+1 reports; under `stages = 1` or `stage2 = no` a
+  `Pminus1=` line was reported with B2 = B1; with `stage2_d = 630` a
+  `Pminus1=` line with B1 = 200 failed and sent nothing. The final build
+  reported exactly the line's job each time. The lock tests of 1.9.10 and of
+  this release passed again on it, and `--bounds` for a production-shaped
+  `Pfactor=` line near the current wavefront chose the same bounds and stage-2
+  shape on both builds.
+- **An assignment ID given while the job ran:** AutoPrimeNet 2.0.2 registered
+  a `Pfactor=` line without an ID while its job ran, once ending in no factor
+  and once in a stage-1 factor. The 1.9.11 build from before the fix wrote
+  both results without an ID, and AutoPrimeNet reported them with none. The
+  final binary wrote the registered ID into both and said so in its log;
+  AutoPrimeNet reported them under that ID and marked the assignment done,
+  and the line left the queue. Every case of the bullet above passed again on
+  the final binary, and so did the restart, save-file and lock tests. Jobs
+  nobody registered -- P+1 runs 1-3, `method = both`, P-1 with and without an
+  ID -- wrote the same result lines and stage-2 accumulators on both builds.
+  Ctrl-C while another program holds `worktodo.txt.lck` now meets that lock
+  at the result write instead of at the line's removal: the result is still
+  written, and the next start deals with the line as before.
 - **Two live PrimeNet assignments:** each time, AutoPrimeNet 2.0.2 fetched a
   P-1 job (B1=5000000, B2=150000000) and reported its result, which PrimeNet
   accepted. The first ran on the build before the lock fix, the second on the
-  final binary; after the second, the exponent's public status showed the
-  result and no open assignment. Both programs shared `worktodo.txt` and
-  `results.txt` under the locks; each job's save files were deleted, and no
-  `.lck` or record file was left behind.
+  build from just before the assignment-ID fix; after the second, the
+  exponent's public status showed the result and no open assignment. Both
+  programs shared `worktodo.txt` and `results.txt` under the locks; each job's
+  save files were deleted, and no `.lck` or record file was left behind.
 
 ## 1.9.10
 

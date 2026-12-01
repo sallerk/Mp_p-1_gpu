@@ -240,7 +240,12 @@ Pminus1=88D8BAFFFF12E5DDD3FB093FEFE04025,1,2,4444091,-1,1000000,30000000
 
 It is optional on every shape, and echoed back into `results.txt` as `"aid"`
 (see **Results**, below) so AutoPrimeNet's upload step can match the result to
-the assignment that produced it.
+the assignment that produced it. A line that has none can be given one while
+its job runs: AutoPrimeNet registers a `Pfactor=` or `Pminus1=` line without
+an ID with PrimeNet and writes the ID it got into the line. Each result is
+written with the ID its line has at that moment, so it carries that one too,
+and the log says so. Before 1.9.11 the result went without, and AutoPrimeNet
+reported it with no ID.
 
 Two other spellings occupy that slot and mean **no assignment ID**: `N/A` in any
 case, and a bare `0`. Both come from AutoPrimeNet rather than Prime95 — it
@@ -274,6 +279,10 @@ results. Tested with AutoPrimeNet 2.0.1 and 2.0.2. Before 1.9.10 the two could
 collide: removing a finished job's line rewrote `worktodo.txt`, and an
 assignment AutoPrimeNet appended at that moment was lost.
 
+A finished result is written holding both locks, `worktodo.txt.lck` first. It
+then carries the assignment ID its line has at that moment, and a job's last
+result and the removal of its line are one step to AutoPrimeNet.
+
 What you may see:
 
 - `waiting for worktodo.txt.lck -- another program (AutoPrimeNet?) is using
@@ -292,7 +301,8 @@ crash — and nobody can delete it while it is held.
 Ctrl-C while waiting for a lock:
 
 - **reading the queue** — the program stops; nothing has changed.
-- **appending a finished result** — the result is written anyway. A finished
+- **appending a finished result** — the result is written anyway, without
+  looking again for an assignment ID its line may have been given. A finished
   result is never dropped.
 - **removing a finished job's line** — the line stays, and the program quotes
   it. Leave it there: since 1.9.11 the next start removes it without redoing

@@ -297,11 +297,10 @@ void dropKnownFactors(const Config& cfg, Result& res) {
 // unattended run produces, so it goes through log() rather than printf(),
 // unlike most of this file's routine progress output. Separate from the
 // results file on purpose: that one is machine-readable for submission,
-// this is for the person (or the log) watching.
-// Returns writeResultJson's verdict on the results-file line.
-bool reportFactors(const Config& cfg, const std::vector<FoundFactor>& factors,
-                   u64 b1, u64 b2, const char* worktype, const Pp1Start* start,
-                   u32 stage2D) {
+// this is for the person (or the log) watching. The caller writes the
+// results-file line afterwards, under the worktodo lock (runOneJob's
+// lockForResult), so a lock another program holds cannot hold back the news.
+void announceFactors(const Config& cfg, const std::vector<FoundFactor>& factors) {
   // `factors` is what is left after dropKnownFactors, so the count is of NEW
   // factors, not of the gcd's primes -- and nothing here may assume a stage or
   // a method: a stage-2 k is not B1-smooth, and P+1 depends on q+-1, not k.
@@ -324,7 +323,6 @@ bool reportFactors(const Config& cfg, const std::vector<FoundFactor>& factors,
           ff.value.dec().c_str(), cfg.exponent);
     }
   }
-  return writeResultJson(cfg, worktype, b1, b2, factors, start, stage2D);
 }
 
 } // namespace
@@ -558,17 +556,22 @@ static JobPlan planJob(const Config& cfg, int deviceOverride, u64 residueBytes, 
 // the entry asked for is in the results file. An interrupt that leaves any
 // of it undone returns 1, and a result that could not be written throws.
 //
-// consumeLock: before writing a P-1 no-factor result, the job takes the
-// worktodo lock here and the queue loop consumes the entry under it. That
-// makes "result written, line removed" one step to AutoPrimeNet, which marks
-// such a result done only if the line is gone when it looks (a P-1 factor
-// and P+1 results are always marked done).
+// consumeLock: every result is written under the worktodo lock, taken here
+// (lockForResult below) and let go only when computing resumes -- so after the
+// job's last result, the queue loop consumes the entry under it. Two reasons:
+//  - AutoPrimeNet marks a P-1 no-factor result done only if the line is gone
+//    when it looks, so "result written, line removed" must be one step to it.
+//  - A result must carry the assignment ID its line has NOW. AutoPrimeNet
+//    registers a line that has none with PrimeNet and writes the ID it got
+//    into the line -- under this lock, also while the job runs. Until 1.9.11
+//    the result took the line's ID as loaded when the job started, and
+//    AutoPrimeNet reported it with none.
 //
 // reported: the entry's runs whose results are already in the results file
 // (Worktodo.h). Each run checks it before starting and is skipped if it is
 // there -- a restart after an interruption, or a run listed twice -- so no
 // result is computed or sent twice; each result written is added to it.
-static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
+static int runOneJob(Config& cfg, const WorktodoEntry& job, GpuCommon shared, Queue& queue,
                      const std::string& fftSpec, int deviceOverride,
                      std::unique_ptr<FileLock>& consumeLock, ReportedRuns& reported) {
   // run/b1/b2 name the run as `reported` keys it: "P-1" or "P+1/<n>", and the
@@ -592,6 +595,23 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
       return;
     }
     reported.add(run, b1, b2, factor);
+  };
+
+  // Right before each result is written: the worktodo lock (see consumeLock
+  // above), then the line's ID as it is now, if the entry had none. If Ctrl-C
+  // ended the wait for the lock, the line is not read -- it could be in the
+  // middle of a rewrite -- and the result, written anyway as a finished result
+  // always is, keeps the ID it has.
+  auto lockForResult = [&cfg, &job, &consumeLock, &reported] {
+    if (!consumeLock) { consumeLock = std::make_unique<FileLock>(cfg.worktodoFile); }
+    if (!cfg.aid.empty() || !consumeLock->held()) { return; }
+    const std::optional<WorktodoEntry> now = rereadEntryLocked(cfg.worktodoFile, job);
+    if (now && !now->aid.empty()) {
+      cfg.aid = now->aid;
+      reported.adoptAid(cfg.aid);
+      log("  AID %s: given to this line while the job ran (AutoPrimeNet registers\n"
+          "  a line that has none); the result carries it\n", cfg.aid.c_str());
+    }
   };
 
   // Kernel options first: they change how the transform is compiled, so they
@@ -751,6 +771,7 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
       }
       printf("\n  P+1 attempt %u of %u (run %u, start %s)\n", attempt,
              u32(cfg.pp1Runs.size()), run, start.label().c_str());
+      consumeLock.reset();          // computing again: the last result's lock goes
       PP1Result pr = runPP1Stage1(*gpu, cfg, pp1B1, start, true);
       if (pr.interrupted) {
         log("\n  interrupted; P+1 progress for start %s is checkpointed.\n",
@@ -759,7 +780,9 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
       }
       dropKnownFactors(cfg, pr);
       if (pr.foundFactor) {
-        mustAppend(reportFactors(cfg, pr.factors, pp1B1, pp1B1, "P+1", &start, 0),
+        announceFactors(cfg, pr.factors);
+        lockForResult();
+        mustAppend(writeResultJson(cfg, "P+1", pp1B1, pp1B1, pr.factors, &start, 0),
                    runName, pp1B1, pp1TargetB2, true);
         appended = true;
         break;                      // no point trying further starts
@@ -787,7 +810,9 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
         }
         dropKnownFactors(cfg, s2);
         if (s2.foundFactor) {
-          mustAppend(reportFactors(cfg, s2.factors, pp1B1, pp1Bounds.b2, "P+1", &start, 0),
+          announceFactors(cfg, s2.factors);
+          lockForResult();
+          mustAppend(writeResultJson(cfg, "P+1", pp1B1, pp1Bounds.b2, s2.factors, &start, 0),
                      runName, pp1B1, pp1TargetB2, true);
           appended = true;
           break;
@@ -798,6 +823,7 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
       // One result per RUN, like Prime95: each start is an independent
       // attempt, and a single line covering several of them could not say
       // which start it described.
+      lockForResult();
       mustAppend(writeResultJson(cfg, "P+1", pp1B1, pp1TargetB2, {}, &start, 0),
                  runName, pp1B1, pp1TargetB2, false);
       appended = true;
@@ -841,6 +867,7 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
   // which ends the job successfully anyway. Losing that race is the good
   // outcome.
   const bool overlapGcd = runStage2;
+  consumeLock.reset();              // computing again: a P+1 result's lock goes
   PM1Result r = runPM1Stage1(*gpu, cfg, b1, true, !overlapGcd);
 
   if (r.interrupted) {
@@ -893,7 +920,9 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
     dropKnownFactors(cfg, r);
     printf("\n");
     if (r.foundFactor) {
-      mustAppend(reportFactors(cfg, r.factors, r.b1Used, r.b1Used, "P-1", nullptr, 0),
+      announceFactors(cfg, r.factors);
+      lockForResult();
+      mustAppend(writeResultJson(cfg, "P-1", r.b1Used, r.b1Used, r.factors, nullptr, 0),
                  "P-1", b1, pm1TargetB2, true);
       log("  appended to %s\n", cfg.resultsFile.c_str());
     } else {
@@ -906,7 +935,7 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
       // job, so that case is always reported above regardless of runStage2 --
       // and the "appended" line only prints when a write actually happened.
       if (!runStage2) {
-        consumeLock = std::make_unique<FileLock>(cfg.worktodoFile);
+        lockForResult();
         mustAppend(writeResultJson(cfg, "P-1", r.b1Used, r.b1Used, {}, nullptr, 0),
                    "P-1", b1, pm1TargetB2, false);
         log("  appended to %s\n", cfg.resultsFile.c_str());
@@ -965,7 +994,9 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
         printf("  stage 1's gcd found a factor; the overlapped stage 2 had already\n"
                "  finished and is discarded\n");
       }
-      mustAppend(reportFactors(cfg, r.factors, r.b1Used, r.b1Used, "P-1", nullptr, 0),
+      announceFactors(cfg, r.factors);
+      lockForResult();
+      mustAppend(writeResultJson(cfg, "P-1", r.b1Used, r.b1Used, r.factors, nullptr, 0),
                  "P-1", b1, pm1TargetB2, true);
       log("  appended to %s\n", cfg.resultsFile.c_str());
       return 0;
@@ -999,12 +1030,14 @@ static int runOneJob(Config& cfg, GpuCommon shared, Queue& queue,
     }
     dropKnownFactors(cfg, s2);
     if (s2.foundFactor) {
-      mustAppend(reportFactors(cfg, s2.factors, b1, bounds.b2, "P-1", nullptr, shape.d),
+      announceFactors(cfg, s2.factors);
+      lockForResult();
+      mustAppend(writeResultJson(cfg, "P-1", b1, bounds.b2, s2.factors, nullptr, shape.d),
                  "P-1", b1, pm1TargetB2, true);
     } else {
       log("  M%u: no factor found in stage 2 either (B1=%llu, B2=%llu)\n",
           cfg.exponent, (unsigned long long) b1, (unsigned long long) bounds.b2);
-      consumeLock = std::make_unique<FileLock>(cfg.worktodoFile);
+      lockForResult();
       mustAppend(writeResultJson(cfg, "P-1", b1, bounds.b2, {}, nullptr, shape.d),
                  "P-1", b1, pm1TargetB2, false);
     }
@@ -1383,7 +1416,7 @@ static int runMain(int argc, char** argv) {
 
       std::unique_ptr<FileLock> consumeLock;
       ReportedRuns reported(reportedPath(cfg.worktodoFile), job.exponent, job.aid);
-      const int rc = runOneJob(cfg, shared, queue, fftSpec, deviceOverride, consumeLock,
+      const int rc = runOneJob(cfg, job, shared, queue, fftSpec, deviceOverride, consumeLock,
                                reported);
       if (rc == 1) { return 1; }   // interrupted mid-job; entry stays queued
 

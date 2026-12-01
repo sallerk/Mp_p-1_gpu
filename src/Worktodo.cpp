@@ -667,6 +667,23 @@ void applyEntry(Config& cfg, const Config& configured, const WorktodoEntry& e) {
 
 namespace {
 
+// Whether t, the trimmed text of physical line lineNo, is still `entry` --
+// the file may have been hand-edited since it was loaded, or the line
+// reissued by AutoPrimeNet under a new assignment: its own line, the same
+// exponent, and the same ID if the entry had one. A line that had no ID and
+// has one now still is: AutoPrimeNet registered it with PrimeNet and wrote in
+// the ID it got. On true, `now` is the line as it reads. The consume and
+// rereadEntryLocked share this, so the line a result takes its ID from is the
+// line the consume removes.
+bool stillSameEntry(const string& t, u32 lineNo, const WorktodoEntry& entry,
+                    WorktodoEntry& now) {
+  string perr;
+  return lineNo == entry.lineNo && !t.empty() && t[0] != '#'
+      && parseWorktodoLine(t, lineNo, now, perr)
+      && now.exponent == entry.exponent
+      && (entry.aid.empty() || now.aid == entry.aid);
+}
+
 bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err,
                    vector<WorktodoEntry>* left) {
   FILE* fi = fopen(path.c_str(), "r");
@@ -684,21 +701,12 @@ bool consumeLocked(const string& path, const WorktodoEntry& entry, string& err,
   while (readRawLine(fi, raw)) {
     ++lineNo;
     const string t = trim(stripEol(raw));
-    if (lineNo == entry.lineNo) {
-      // Confirm this is still the entry we loaded before dropping it -- the
-      // file may have been hand-edited, or reissued by AutoPrimeNet under a
-      // new assignment, since. On a mismatch, fall through and copy the line
-      // through unchanged instead of removing it.
-      WorktodoEntry reread;
-      string perr;
-      const bool sameEntry = !t.empty() && t[0] != '#'
-          && parseWorktodoLine(t, lineNo, reread, perr)
-          && reread.exponent == entry.exponent
-          && (entry.aid.empty() || reread.aid == entry.aid);
-      if (sameEntry) {
-        removed = true;
-        continue;
-      }
+    // Dropped only if it is still the entry we loaded; on a mismatch the line
+    // is copied through unchanged, and the consume fails below.
+    WorktodoEntry now;
+    if (stillSameEntry(t, lineNo, entry, now)) {
+      removed = true;
+      continue;
     }
     if (left && !t.empty() && t[0] != '#') {
       WorktodoEntry e;
@@ -749,6 +757,25 @@ bool consumeWorktodoEntry(const string& path, const WorktodoEntry& entry, string
   FileLock lock(path);
   if (!lockOrExplain(lock, err, interrupted)) { return false; }
   return consumeLocked(path, entry, err, left);
+}
+
+std::optional<WorktodoEntry> rereadEntryLocked(const string& path, const WorktodoEntry& entry) {
+  FILE* f = fopen(path.c_str(), "r");
+  if (!f) { return std::nullopt; }
+  std::optional<WorktodoEntry> out;
+  string raw;
+  for (u32 lineNo = 1; readRawLine(f, raw); ++lineNo) {
+    if (lineNo < entry.lineNo) { continue; }
+    WorktodoEntry now;
+    const string t = trim(stripEol(raw));
+    if (stillSameEntry(t, lineNo, entry, now)) {
+      now.line = t;
+      out = now;
+    }
+    break;
+  }
+  fclose(f);
+  return out;
 }
 
 // ---- runs already reported for an unfinished entry (see Worktodo.h) --------
@@ -1962,6 +1989,45 @@ int runWorktodoTests() {
         }
       }
     }
+    { // T13
+      // AutoPrimeNet registers a line that has no ID with PrimeNet and rewrites
+      // the file -- CRLF, the ID written in, comments and blank lines kept --
+      // also while this program runs that entry. Read again (under the lock,
+      // in runOneJob), the entry's line carries the ID, and the consume still
+      // removes it.
+      const string ID = "AABBCCDD00112233445566778899AABB";
+      const string OTHER = "FEDCBA9876543210FEDCBA9876543210";
+      writeRaw(TEST_FILE, "# queue\n1000003\n\nPfactor=1,2,1000033,-1,75,2\n");
+      vector<WorktodoEntry> entries;
+      string err;
+      const bool loaded = loadWorktodo(TEST_FILE, entries, err) && entries.size() == 2
+          && entries[1].lineNo == 4 && entries[1].aid.empty();
+      const WorktodoEntry e = loaded ? entries[1] : WorktodoEntry{};
+      const std::optional<WorktodoEntry> unchanged = rereadEntryLocked(TEST_FILE, e);
+      writeRaw(TEST_FILE, "# queue\r\n1000003\r\n\r\nPfactor=" + ID + ",1,2,1000033,-1,75,2\r\n");
+      const std::optional<WorktodoEntry> registered = rereadEntryLocked(TEST_FILE, e);
+      vector<WorktodoEntry> after;
+      const bool consumed = consumeWorktodoEntry(TEST_FILE, e, err)
+          && loadWorktodo(TEST_FILE, after, err) && after.size() == 1
+          && after[0].exponent == 1000003;
+      // Another exponent on that line now, or another ID where the entry had
+      // one, is not the entry -- the consume refuses both too -- and no file
+      // is no line. An entry that had no ID takes whichever ID its line has.
+      writeRaw(TEST_FILE, "# queue\n1000003\n\nPfactor=" + ID + ",1,2,1000037,-1,75,2\n");
+      const bool otherExponent = !rereadEntryLocked(TEST_FILE, e);
+      writeRaw(TEST_FILE, "# queue\n1000003\n\nPfactor=" + OTHER + ",1,2,1000033,-1,75,2\n");
+      WorktodoEntry withId = e;
+      withId.aid = ID;
+      const bool otherId = !rereadEntryLocked(TEST_FILE, withId)
+          && rereadEntryLocked(TEST_FILE, e).value_or(WorktodoEntry{}).aid == OTHER;
+      filesystem::remove(TEST_FILE);
+      const bool noFile = !rereadEntryLocked(TEST_FILE, e);
+      const bool ok = loaded && unchanged && unchanged->aid.empty() && registered
+          && registered->aid == ID && registered->exponent == 1000033 && consumed
+          && otherExponent && otherId && noFile;
+      result(ok, "T13 the entry's line read again carries the ID AutoPrimeNet wrote in mid-job,\n"
+                 "           and is nothing once it names another exponent or ID");
+    }
     filesystem::remove(LCK);
   }
 
@@ -2090,6 +2156,27 @@ int runWorktodoTests() {
       filesystem::remove(RP);
       result(ok, "U7 a record that cannot be written: warned, still skipped within this job,\n"
                  "           and not claimed as recorded");
+    }
+    { // U8
+      // Given an ID while it ran (runOneJob), the entry's later records carry
+      // it, as its results do: a restart loads the line with that ID and looks
+      // for its runs under it.
+      filesystem::remove(RP);
+      {
+        ReportedRuns r(RP, 1000003, "");
+        r.add("P+1/1", 20000, 400000, false);
+        r.adoptAid(AID);
+        r.add("P-1", 20000, 400000, true);
+      }
+      const ReportedRuns withId(RP, 1000003, AID);
+      const ReportedRuns without(RP, 1000003, "");
+      const bool ok = records(RP) == "1000003 - P+1/1 20000 400000 NF\n"
+                                     "1000003 " + AID + " P-1 20000 400000 F\n"
+          && withId.find("P-1", 20000, 400000).value_or(false)
+          && !withId.find("P+1/1", 20000, 400000)
+          && without.find("P+1/1", 20000, 400000) && !without.find("P-1", 20000, 400000);
+      result(ok, "U8 an ID given mid-job is on the entry's later records, where a restart\n"
+                 "           under that ID finds them");
     }
     filesystem::remove(RP);
     filesystem::remove(RP + ".tmp");

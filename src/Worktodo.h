@@ -114,6 +114,17 @@ bool consumeWorktodoEntry(const std::string& path, const WorktodoEntry& entry,
                           const FileLock* alreadyHeld = nullptr,
                           std::vector<WorktodoEntry>* left = nullptr);
 
+// The entry's own line as it reads now -- the line consumeWorktodoEntry would
+// remove: the same physical line, the same exponent, and the same ID if the
+// entry had one -- or nullopt if it has become something else, or the file
+// cannot be read. The caller holds path's lock. A line that had no ID may have
+// one now: AutoPrimeNet registers such a Pfactor=/Pminus1= line with PrimeNet
+// and writes the ID it got into the line, under that lock, also while the
+// entry's job runs. runOneJob reads the line before writing each result, so
+// the result carries that ID.
+std::optional<WorktodoEntry> rereadEntryLocked(const std::string& path,
+                                               const WorktodoEntry& entry);
+
 // ---- runs already reported for an unfinished entry -------------------------
 // One entry can write several result lines: one per P+1 run, then P-1's. A
 // restart used to replay the whole entry, and every run that had already
@@ -148,6 +159,12 @@ public:
 
   // For a result deliberately left unrecorded (see runOneJob's mustAppend).
   void leftUnrecorded() { incomplete = true; }
+
+  // Records added from now on carry this ID, as the results they stand for
+  // do: for an entry that had none and was given one while it ran
+  // (rereadEntryLocked). A restart loads the line with its ID and looks for
+  // its runs under it.
+  void adoptAid(std::string id) { aid = std::move(id); }
 
   // Whether every result written so far is recorded, i.e. a restart would
   // skip all of them.
@@ -195,7 +212,8 @@ ResolvedBounds resolveBounds(const WorktodoEntry& entry, u64 configuredB1, u64 c
 void applyEntry(Config& cfg, const Config& configured, const WorktodoEntry& entry);
 
 // Self-test: round-trip parsing (bare entries, Pfactor=/Pminus1= assignments,
-// comments, blank lines, order), consumeWorktodoEntry correctness, malformed-
+// comments, blank lines, order), consumeWorktodoEntry and rereadEntryLocked
+// correctness, malformed-
 // line and missing-file handling, the no-trailing-newline-on-the-last-line
 // edge case, the lock shared with AutoPrimeNet, the reported-runs record,
 // deleting a finished job's save files, and which of line and config.txt
